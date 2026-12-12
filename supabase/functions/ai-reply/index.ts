@@ -8,6 +8,7 @@
 // 선택:
 //   GEMINI_MODEL        기본 gemini-flash-latest
 //   GEMINI_SEARCH       on 이면 구글 검색 사용 (유료 키에서만 됨)
+//   GEMINI_IMAGE_MODEL  AI가 [이미지: …]로 그림을 만들 때 쓰는 모델. 기본 gemini-3.1-flash-image
 //   CLAUDE_MODEL        기본 claude-sonnet-5-5
 //   CLAUDE_WEB_SEARCH   on 이면 Claude 웹 검색 사용 (검색당 추가 요금)
 //   OPENAI_API_KEY      ChatGPT 를 API 로 자동 참여시킬 때만 (쓴 만큼 요금)
@@ -22,8 +23,11 @@ import {
   postSystem,
   postReply,
   afterReply,
-  downloadImageBase64,
+  recentImages,
+  geminiImageMaker,
 } from '../_shared/room-server.js';
+
+type Img = { id: number; mime: string; base64: string };
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -43,13 +47,13 @@ const db = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: fal
 
 // ---------- AI 부르기 ----------
 
-async function askGemini(system: string, user: string, image?: { mime: string; base64: string }) {
+async function askGemini(system: string, user: string, images: Img[] = []) {
   const key = Deno.env.get('GEMINI_API_KEY');
   if (!key) throw new Error('GEMINI_API_KEY 비밀값이 없어요');
   const model = Deno.env.get('GEMINI_MODEL') || 'gemini-flash-latest';
   const wantSearch = (Deno.env.get('GEMINI_SEARCH') || '').toLowerCase() === 'on';
   const parts: unknown[] = [];
-  if (image) parts.push({ inline_data: { mime_type: image.mime, data: image.base64 } });
+  for (const im of images) parts.push({ text: `[사진 #${im.id}]` }, { inline_data: { mime_type: im.mime, data: im.base64 } });
   parts.push({ text: user });
 
   async function call(withSearch: boolean) {
@@ -89,13 +93,13 @@ async function askGemini(system: string, user: string, image?: { mime: string; b
   return { text, searched };
 }
 
-async function askClaude(system: string, user: string, image?: { mime: string; base64: string }) {
+async function askClaude(system: string, user: string, images: Img[] = []) {
   const key = Deno.env.get('ANTHROPIC_API_KEY');
   if (!key) throw new Error('ANTHROPIC_API_KEY 비밀값이 없어요');
   const model = Deno.env.get('CLAUDE_MODEL') || 'claude-sonnet-5-5';
   const wantSearch = (Deno.env.get('CLAUDE_WEB_SEARCH') || '').toLowerCase() === 'on';
   const content: unknown[] = [];
-  if (image) content.push({ type: 'image', source: { type: 'base64', media_type: image.mime, data: image.base64 } });
+  for (const im of images) content.push({ type: 'text', text: `[사진 #${im.id}]` }, { type: 'image', source: { type: 'base64', media_type: im.mime, data: im.base64 } });
   content.push({ type: 'text', text: user });
 
   async function call(withSearch: boolean) {
@@ -130,12 +134,12 @@ async function askClaude(system: string, user: string, image?: { mime: string; b
   return { text: text || '(답이 비어 있어요)', searched };
 }
 
-async function askOpenAI(system: string, user: string, image?: { mime: string; base64: string }) {
+async function askOpenAI(system: string, user: string, images: Img[] = []) {
   const key = Deno.env.get('OPENAI_API_KEY');
   if (!key) throw new Error('OPENAI_API_KEY 비밀값이 없어요');
   const model = Deno.env.get('OPENAI_MODEL') || 'gpt-5-mini';
   const content: unknown[] = [{ type: 'text', text: user }];
-  if (image) content.push({ type: 'image_url', image_url: { url: `data:${image.mime};base64,${image.base64}` } });
+  for (const im of images) content.push({ type: 'text', text: `[사진 #${im.id}]` }, { type: 'image_url', image_url: { url: `data:${im.mime};base64,${im.base64}` } });
   const res = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: { 'content-type': 'application/json', Authorization: `Bearer ${key}` },
@@ -215,19 +219,17 @@ Deno.serve(async (req) => {
         : ai.provider === 'claude_api'
           ? (Deno.env.get('CLAUDE_WEB_SEARCH') || '').toLowerCase() === 'on'
           : false;
-    const { system, user } = buildPrompt({ ...ctx, trigger: msg, self: aiName, searchAvailable: search });
-    let image: { mime: string; base64: string } | undefined;
-    if (msg.image_path) {
-      const img = await downloadImageBase64(db, msg.image_path);
-      image = { mime: img.mime, base64: img.base64 };
-    }
+    const makeImage = geminiImageMaker(Deno.env.get('GEMINI_API_KEY'), Deno.env.get('GEMINI_IMAGE_MODEL'));
+    const { system, user } = buildPrompt({ ...ctx, trigger: msg, self: aiName, searchAvailable: search, canMakeImage: !!makeImage });
+    // 최근 사진 4장까지 번호와 함께 보내요 (비교·고르기용)
+    const images: Img[] = await recentImages(db, ctx.history, 4);
     const result =
       ai.provider === 'gemini_api'
-        ? await askGemini(system, user, image)
+        ? await askGemini(system, user, images)
         : ai.provider === 'openai_api'
-          ? await askOpenAI(system, user, image)
-          : await askClaude(system, user, image);
-    const reply = await postReply(db, { room, ais, trigger: msg, self: aiName, text: result.text });
+          ? await askOpenAI(system, user, images)
+          : await askClaude(system, user, images);
+    const reply = await postReply(db, { room, ais, trigger: msg, self: aiName, text: result.text, makeImage });
     await afterReply(db, { room, ais, reply, callApiAi: callSelf });
     return json({ ok: true, reply_id: reply.id, searched: result.searched });
   } catch (e) {

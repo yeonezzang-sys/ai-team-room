@@ -33,8 +33,11 @@ export async function postSystem(db, roomId, text) {
   await db.from('messages').insert({ room_id: roomId, sender_type: 'system', sender_name: '안내', content: text, user_id: null });
 }
 
-export async function postReply(db, { room, ais, trigger, self, text }) {
-  const content = cleanReply(text, self);
+// makeImage: (설명, 참고사진?) => { mime, base64 }  — 주면 답 안의 [이미지: …] 줄을 실제 이미지로 바꿔요.
+// 이미지는 답 글보다 먼저 올려요. 그래야 다음 AI가 답을 읽을 때 이미지도 대화 기록에 들어 있어요.
+export async function postReply(db, { room, ais, trigger, self, text, makeImage = null }) {
+  let content = cleanReply(text, self);
+  if (makeImage) content = await renderImageTags(db, { room, trigger, self, content, makeImage });
   const names = ais.map((a) => a.ai_name);
   const mentions = parseMentions(content, names, self);
   const { data, error } = await db
@@ -79,6 +82,98 @@ export async function downloadImageBase64(db, path) {
   for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
   const mime = data.type && data.type.startsWith('image/') ? data.type : 'image/jpeg';
   return { mime, base64: btoa(bin), bytes: buf };
+}
+
+// 최근 대화 속 사진들 (최근 것 max장, 오래된 것부터 돌려줘요)
+export async function recentImages(db, history, max = 4) {
+  const out = [];
+  for (const m of [...history].reverse()) {
+    if (out.length >= max) break;
+    if (!m.image_path) continue;
+    try {
+      const img = await downloadImageBase64(db, m.image_path);
+      out.push({ id: m.id, mime: img.mime, base64: img.base64 });
+    } catch (_) { /* 못 불러온 사진은 건너뛰어요 */ }
+  }
+  return out.reverse();
+}
+
+// [이미지: 설명] 또는 [이미지 #12: 고칠 내용]
+const IMAGE_TAG = /\[이미지(?:\s*#(\d+))?\s*[:：]\s*([^\]\n]{2,1500})\]/g;
+const MAX_IMAGES_PER_REPLY = 2;
+
+async function renderImageTags(db, { room, trigger, self, content, makeImage }) {
+  const tags = [...content.matchAll(IMAGE_TAG)];
+  if (!tags.length) return content;
+  let out = content;
+  for (const [i, tag] of tags.entries()) {
+    const [whole, refId, rawPrompt] = tag;
+    const prompt = rawPrompt.trim();
+    if (i >= MAX_IMAGES_PER_REPLY) {
+      out = out.replace(whole, `(이미지는 한 답에 ${MAX_IMAGES_PER_REPLY}장까지라 이 이미지는 만들지 않았어요: ${prompt.slice(0, 60)})`);
+      continue;
+    }
+    try {
+      let ref = null;
+      if (refId) {
+        const { data: rm } = await db.from('messages').select('image_path').eq('id', Number(refId)).eq('room_id', room.id).maybeSingle();
+        if (!rm?.image_path) throw new Error(`사진 #${refId}을(를) 찾지 못했어요`);
+        ref = await downloadImageBase64(db, rm.image_path);
+      }
+      const img = await makeImage(prompt, ref);
+      const ext = img.mime.includes('png') ? 'png' : 'jpg';
+      const path = `${room.id}/ai-${crypto.randomUUID()}.${ext}`;
+      const bytes = Uint8Array.from(atob(img.base64), (c) => c.charCodeAt(0));
+      const up = await db.storage.from('room-images').upload(path, bytes, { contentType: img.mime });
+      if (up.error) throw new Error('이미지를 저장하지 못했어요: ' + up.error.message);
+      const { data: im, error } = await db
+        .from('messages')
+        .insert({
+          room_id: room.id,
+          sender_type: 'ai',
+          sender_name: self,
+          user_id: null,
+          content: `🖼 ${refId ? `사진 #${refId}을(를) 고친 이미지: ` : ''}${prompt}`,
+          mentions: [],
+          image_path: path,
+          chain_depth: (trigger.chain_depth || 0) + 1,
+        })
+        .select('id')
+        .single();
+      if (error) throw new Error(error.message);
+      out = out.replace(whole, `🖼 (위에 올린 사진 #${im.id})`);
+    } catch (e) {
+      out = out.replace(whole, `(이미지 만들기 실패: ${String(e?.message || e).slice(0, 150)})`);
+    }
+  }
+  return out;
+}
+
+// Gemini 이미지 모델로 이미지 만들기 (키가 없으면 null)
+const RATIOS = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'];
+export function geminiImageMaker(apiKey, model) {
+  if (!apiKey) return null;
+  const m = model || 'gemini-3.1-flash-image';
+  return async (prompt, ref) => {
+    const parts = [];
+    if (ref) parts.push({ inline_data: { mime_type: ref.mime, data: ref.base64 } });
+    parts.push({ text: prompt });
+    const generationConfig = { responseModalities: ['IMAGE'] };
+    const ratio = RATIOS.find((r) => prompt.includes(r));
+    if (ratio) generationConfig.imageConfig = { aspectRatio: ratio };
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Gemini 이미지 오류 ${res.status}: ${String(data?.error?.message || '').slice(0, 120)}`);
+    const cand = data?.candidates?.[0];
+    const p = (cand?.content?.parts || []).find((x) => x.inlineData || x.inline_data);
+    const d = p?.inlineData || p?.inline_data;
+    if (!d?.data) throw new Error('이미지가 오지 않았어요 (' + (cand?.finishReason || '이유 모름') + ')');
+    return { mime: d.mimeType || d.mime_type || 'image/png', base64: d.data };
+  };
 }
 
 // 앱 연결(chat_connector) AI에게 아직 답 안 한 요청들

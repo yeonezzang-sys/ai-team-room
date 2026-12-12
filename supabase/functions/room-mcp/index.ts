@@ -12,7 +12,9 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { buildPrompt } from '../_shared/room-logic.js';
-import { loadContext, postReply, afterReply, pendingFor, downloadImageBase64, setStatus } from '../_shared/room-server.js';
+import { loadContext, postReply, afterReply, pendingFor, recentImages, geminiImageMaker, setStatus } from '../_shared/room-server.js';
+
+const makeImage = geminiImageMaker(Deno.env.get('GEMINI_API_KEY'), Deno.env.get('GEMINI_IMAGE_MODEL'));
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -86,7 +88,8 @@ const TOOLS = [
     title: '단톡방에 답 올리기',
     description:
       'check_room 으로 확인한 요청에 대한 답을 단톡방에 당신의 이름으로 올려요. 마크다운을 쓸 수 있어요. ' +
-      '다른 AI에게 이어서 부탁하려면 답 안에 @이름 을 쓰세요. 한 요청에 답은 한 번만 올리세요.',
+      '다른 AI에게 이어서 부탁하려면 답 안에 @이름 을 쓰세요. 한 요청에 답은 한 번만 올리세요. ' +
+      '이미지를 만들어 올리려면 답 안에 한 줄로 [이미지: 자세한 그림 설명] 또는 [이미지 #사진번호: 고칠 내용] 을 쓰세요(최대 2장). 그 줄이 실제 이미지로 바뀌어 방에 올라가요.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -154,19 +157,21 @@ async function checkRoom(me: Identity, args: { room?: string }): Promise<{ text:
     // '작성 중' 표시: 화면에 보이고, PC 연결 프로그램이 같은 요청에 겹쳐 답하지 않게 해요
     await setStatus(db, room.id, me.ai_name, 'writing');
     const ctx = await loadContext(db, latest.id);
-    if (latest.image_path && images.length < 3) {
-      try {
-        const img = await downloadImageBase64(db, latest.image_path);
-        images.push({ data: img.base64, mimeType: img.mime });
-      } catch (_) { /* 사진을 못 불러와도 글은 보여 줘요 */ }
+    // 최근 사진 3장까지 함께 보내요 (비교·고르기용)
+    const shown: number[] = [];
+    if (images.length < 3) {
+      for (const im of await recentImages(db, ctx.history, 3 - images.length)) {
+        images.push({ data: im.base64, mimeType: im.mime });
+        shown.push(im.id);
+      }
     }
-    const { system, user } = buildPrompt({ ...ctx, trigger: latest, self: me.ai_name, searchAvailable: true });
+    const { system, user } = buildPrompt({ ...ctx, trigger: latest, self: me.ai_name, searchAvailable: true, canMakeImage: !!makeImage });
     out.push(
       [
         `=== 방: ${room.name} ===`,
         `room_id: ${room.id}`,
         `답할 메시지: #${latest.id}${pending.length > 1 ? ` (이 방에서 당신을 부른 요청이 ${pending.length}개예요: ${pending.map((p: { id: number }) => '#' + p.id).join(', ')}. 앞의 요청도 함께 살펴서 한 번에 답해도 돼요.)` : ''}`,
-        latest.image_path ? '※ 이 요청에 첨부된 사진을 이 결과에 함께 넣었어요. 사진을 보고 답하세요.' : '',
+        shown.length ? `※ 방의 최근 사진 ${shown.map((n) => '#' + n).join(', ')} 을(를) 이 순서대로 이 결과에 함께 넣었어요. 사진을 보고 답하세요.` : '',
         '',
         '--- 지켜야 할 방 규칙과 역할 ---',
         system,
@@ -225,7 +230,7 @@ async function postReplyTool(me: Identity, args: { room_id?: string; reply_to?: 
 
   const ctx = await loadContext(db, (trigger.id as number) || (pending[0]?.id ?? 0)).catch(() => null);
   const ais = ctx?.ais || (await db.from('room_ais').select('*').eq('room_id', room.id)).data || [];
-  const reply = await postReply(db, { room, ais, trigger, self: me.ai_name, text: content });
+  const reply = await postReply(db, { room, ais, trigger, self: me.ai_name, text: content, makeImage });
 
   // 이 답으로 처리한 요청들 표시 (reply_to 까지)
   const upto = (trigger.id as number) || Infinity;

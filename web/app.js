@@ -22,7 +22,6 @@ const S = {
   messages: [],
   topics: [],
   status: {},
-  heartbeatAt: null,
   channel: null,
   pendingImage: null,
   imageUrls: new Map(),
@@ -153,7 +152,6 @@ async function afterLogin() {
   const pick = S.rooms.find((r) => r.id === last) || S.rooms[0];
   if (pick) openRoom(pick.id);
   else renderEmptyMain();
-  watchHeartbeat();
 }
 
 // ---------------------------------------------------------------------
@@ -295,16 +293,6 @@ function subscribeRoom(id) {
     .subscribe();
 }
 
-function watchHeartbeat() {
-  const load = async () => {
-    const { data } = await sb.from('bridge_heartbeat').select('seen_at').eq('id', 1).maybeSingle();
-    S.heartbeatAt = data?.seen_at ? new Date(data.seen_at) : null;
-    renderAiStrip();
-  };
-  load();
-  setInterval(load, 30000);
-}
-
 // ---------------------------------------------------------------------
 // 방 화면
 // ---------------------------------------------------------------------
@@ -372,7 +360,6 @@ function autoGrow() {
 function renderAiStrip() {
   const el = document.getElementById('ai-strip');
   if (!el || !S.room) return;
-  const bridgeOnline = S.heartbeatAt && Date.now() - S.heartbeatAt.getTime() < 90000;
   el.innerHTML = S.ais
     .map((a) => {
       const st = S.status[a.ai_name];
@@ -380,20 +367,13 @@ function renderAiStrip() {
       let label = '대기';
       let off = false;
       if (a.provider === 'manual_gpt') label = '복사해서 묻기';
-      if (a.provider === 'chat_connector') {
+      // PC 연결(claude_code_bridge)도 지금은 앱에서 "출근해"로 답해요
+      const viaApp = a.provider === 'chat_connector' || a.provider === 'claude_code_bridge';
+      if (viaApp) {
         const n = pendingCount(a.ai_name);
         label = n ? `요청 ${n}건 · 앱에서 "출근해"` : '앱에서 "출근해"';
       }
-      if (a.provider === 'claude_code_bridge') {
-        if (bridgeOnline) label = 'PC 자동 답';
-        else {
-          // PC가 꺼져 있으면 앱에서 "출근해"로 대신 답해요
-          const n = pendingCount(a.ai_name);
-          label = n ? `요청 ${n}건 · PC 꺼짐, 앱에서 "출근해"` : 'PC 꺼짐 · 앱에서 "출근해"';
-        }
-      }
       if (writing) label = '작성 중…';
-      const viaApp = a.provider === 'chat_connector' || (a.provider === 'claude_code_bridge' && !bridgeOnline);
       const pend = viaApp && pendingCount(a.ai_name) ? 'pending' : '';
       return `<span class="ai-chip ${writing ? 'writing' : ''} ${off ? 'off' : ''} ${pend}" data-ai="${esc(a.ai_name)}" title="${esc(providerLabel(a.provider))}">
         <span class="dot" style="background:${esc(a.color)}"></span>${esc(a.ai_name)} <span class="state">${label}</span></span>`;
@@ -531,10 +511,11 @@ function messageEl(m) {
   const bubble = h('<div class="bubble"></div>');
   if (ai) bubble.style.setProperty('--ai-color', ai.color);
   if (m.image_path) {
-    const img = h('<img class="attached" alt="첨부 사진">');
+    const img = h(`<img class="attached" alt="사진 #${m.id}" loading="lazy">`);
     signedUrl(m.image_path).then((u) => u && (img.src = u));
-    img.onclick = () => img.src && window.open(img.src, '_blank');
+    img.onclick = () => img.src && openImageViewer(img.src, m);
     bubble.appendChild(img);
+    bubble.appendChild(h(`<div class="img-no">사진 #${m.id}</div>`));
   }
   if (kind === 'ai') {
     const body = h('<div></div>');
@@ -678,6 +659,42 @@ function fallbackCopy(text) {
   toast('복사했어요');
 }
 
+// 사진 크게 보기 + 내려받기
+function openImageViewer(url, m) {
+  $modalRoot.innerHTML = `<div class="modal-back img-viewer">
+    <div class="img-viewer-box">
+      <img src="${esc(url)}" alt="사진 #${m.id}">
+      <div class="row wrap" style="justify-content:center;margin-top:10px">
+        <button class="btn small" id="img-down">내려받기</button>
+        <button class="btn ghost small" id="img-ref">이 사진 번호로 부르기</button>
+        <button class="btn ghost small" id="img-close">닫기</button>
+      </div>
+    </div></div>`;
+  const back = $modalRoot.firstElementChild;
+  back.onclick = (e) => e.target === back && closeModal();
+  document.getElementById('img-close').onclick = closeModal;
+  document.getElementById('img-ref').onclick = () => {
+    const input = document.getElementById('input');
+    input.value = (input.value ? input.value + ' ' : '') + `사진 #${m.id} `;
+    closeModal();
+    input.focus();
+  };
+  document.getElementById('img-down').onclick = async () => {
+    try {
+      const blob = await (await fetch(url)).blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${(S.room?.name || 'room').replace(/[\\/:*?"<>|]/g, '_')}_사진${m.id}.${blob.type.includes('png') ? 'png' : 'jpg'}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch {
+      window.open(url, '_blank');
+    }
+  };
+}
+
 async function signedUrl(path) {
   if (S.imageUrls.has(path)) return S.imageUrls.get(path);
   const { data } = await sb.storage.from('room-images').createSignedUrl(path, 3600);
@@ -755,22 +772,16 @@ function dispatchToAis(msg) {
   for (const name of msg.mentions || []) {
     const ai = aiByName(name);
     if (!ai) continue;
-    if (ai.provider === 'gemini_api' || ai.provider === 'claude_api') {
+    if (ai.provider === 'gemini_api' || ai.provider === 'claude_api' || ai.provider === 'openai_api') {
       sb.functions.invoke('ai-reply', { body: { message_id: msg.id, ai_name: name } }).then(async ({ data, error }) => {
         if (error) toast(`${name} 부르기 실패: ${(await readFnError(error)) || ''}`, 5000);
         else if (data?.error) toast(`${name}: ${data.error}`, 5000);
       });
     } else if (ai.provider === 'manual_gpt') {
       openGptModal(msg, name);
-    } else if (ai.provider === 'chat_connector') {
+    } else if (ai.provider === 'chat_connector' || ai.provider === 'claude_code_bridge') {
       const link = appLinkFor(name);
       toast(`${name}에게 요청했어요. ${link.label}에서 "출근해"라고 말해 주세요. (위쪽 ${name} 칩을 누르면 바로 열려요)`, 5000);
-    } else if (ai.provider === 'claude_code_bridge') {
-      const online = S.heartbeatAt && Date.now() - S.heartbeatAt.getTime() < 90000;
-      if (!online) {
-        const link = appLinkFor(name);
-        toast(`${name}에게 요청했어요. PC 연결이 꺼져 있어서 ${link.label}에서 "출근해"라고 말해 주세요. (PC가 켜지면 자동으로 답해요)`, 5000);
-      }
     }
   }
 }
