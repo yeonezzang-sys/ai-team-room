@@ -1,6 +1,19 @@
 // AI가 답할 때 쓰는 공통 작업 (Edge Function과 Claude 연결 프로그램이 같이 씀)
 // db 는 관리자 키로 만든 Supabase 클라이언트예요.
-import { parseMentions, cleanReply, CHAIN_STOP_MESSAGE } from './room-logic.js';
+import { parseMentions, cleanReply, CHAIN_STOP_MESSAGE, lastStopId } from './room-logic.js';
+
+// 이 방에서 사람이 마지막으로 "멈춰/중지/퇴근"이라고 한 메시지 번호 (없으면 0)
+// 이 번호보다 앞선 요청은 모두 끝난 걸로 봐요. (명령 메시지 자체에는 짧게 답할 수 있어요)
+export async function latestStopId(db, roomId) {
+  const { data } = await db
+    .from('messages')
+    .select('id, sender_type, content')
+    .eq('room_id', roomId)
+    .eq('sender_type', 'human')
+    .order('id', { ascending: false })
+    .limit(30);
+  return lastStopId(data || []);
+}
 
 export const API_PROVIDERS = ['gemini_api', 'claude_api', 'openai_api'];
 
@@ -59,8 +72,11 @@ export async function postReply(db, { room, ais, trigger, self, text, makeImage 
 
 // 답 안에서 다른 AI를 불렀으면 이어서 부르기 (API로 연결된 AI만 직접 부름.
 // Claude Code 연결 AI는 연결 프로그램이 알아서 읽어 가요.)
-export async function afterReply(db, { room, ais, reply, callApiAi }) {
+// triggerId: 이 답이 답한 요청 번호. 그 뒤에 사람이 멈추라고 했으면 이어 부르지 않아요.
+export async function afterReply(db, { room, ais, reply, callApiAi, triggerId = 0 }) {
   if (!reply.mentions || reply.mentions.length === 0) return;
+  const stopId = await latestStopId(db, room.id);
+  if (stopId && stopId >= triggerId) return; // 멈춤·퇴근 뒤이거나, 멈춤 명령에 대한 답이면 이어가지 않아요
   if (reply.chain_depth >= room.ai_chain_limit) {
     await postSystem(db, room.id, CHAIN_STOP_MESSAGE(room.ai_chain_limit));
     return;
@@ -187,7 +203,12 @@ export async function pendingFor(db, roomId, aiName, limitDepth) {
     .gte('created_at', since)
     .order('id', { ascending: true })
     .limit(30);
+  const stopId = await latestStopId(db, roomId);
   return (data || []).filter(
-    (m) => m.sender_name !== aiName && !(m.handled_by || []).includes(aiName) && (m.chain_depth || 0) < limitDepth,
+    (m) =>
+      m.id >= stopId &&
+      m.sender_name !== aiName &&
+      !(m.handled_by || []).includes(aiName) &&
+      (m.chain_depth || 0) < limitDepth,
   );
 }

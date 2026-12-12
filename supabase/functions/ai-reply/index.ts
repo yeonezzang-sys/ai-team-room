@@ -25,6 +25,7 @@ import {
   afterReply,
   recentImages,
   geminiImageMaker,
+  latestStopId,
 } from '../_shared/room-server.js';
 
 type Img = { id: number; mime: string; base64: string };
@@ -208,6 +209,9 @@ Deno.serve(async (req) => {
   if (!(msg.mentions || []).includes(aiName)) return json({ skipped: 'not mentioned' });
   if ((msg.chain_depth || 0) >= room.ai_chain_limit) return json({ skipped: 'chain limit' });
 
+  // 사람이 이 요청 뒤에 "멈춰/퇴근"이라고 했으면 답하지 않아요
+  if ((await latestStopId(db, room.id)) > messageId) return json({ skipped: 'stopped' });
+
   const { data: first } = await db.rpc('mark_handled', { msg_id: messageId, ai: aiName });
   if (!first) return json({ skipped: 'already handled' });
 
@@ -229,8 +233,10 @@ Deno.serve(async (req) => {
         : ai.provider === 'openai_api'
           ? await askOpenAI(system, user, images)
           : await askClaude(system, user, images);
+    // 답을 쓰는 사이에 사람이 멈추라고 했으면 올리지 않아요
+    if ((await latestStopId(db, room.id)) > messageId) return json({ skipped: 'stopped while writing' });
     const reply = await postReply(db, { room, ais, trigger: msg, self: aiName, text: result.text, makeImage });
-    await afterReply(db, { room, ais, reply, callApiAi: callSelf });
+    await afterReply(db, { room, ais, reply, callApiAi: callSelf, triggerId: messageId });
     return json({ ok: true, reply_id: reply.id, searched: result.searched });
   } catch (e) {
     await postSystem(db, room.id, `${aiName} 답하기에 실패했어요: ${String((e as Error).message || e).slice(0, 300)}`);

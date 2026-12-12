@@ -1,6 +1,6 @@
 // AI 팀방 - 화면 프로그램
 import { TEMPLATES, PROVIDER_OPTIONS, APP_LINKS, AI_PRESETS } from './templates.js';
-import { parseMentions, buildPrompt } from './room-logic.js';
+import { parseMentions, buildPrompt, isOffDuty, lastStopId } from './room-logic.js';
 
 // ---------------------------------------------------------------------
 // 준비
@@ -390,8 +390,14 @@ function renderAiStrip() {
 
 function pendingCount(name) {
   const limit = S.room?.ai_chain_limit ?? 6;
+  const stopId = lastStopId(S.messages); // "멈춰/퇴근" 전 요청은 끝난 걸로 봐요
   return S.messages.filter(
-    (m) => (m.mentions || []).includes(name) && !(m.handled_by || []).includes(name) && m.sender_name !== name && (m.chain_depth || 0) < limit,
+    (m) =>
+      m.id >= stopId &&
+      (m.mentions || []).includes(name) &&
+      !(m.handled_by || []).includes(name) &&
+      m.sender_name !== name &&
+      (m.chain_depth || 0) < limit,
   ).length;
 }
 
@@ -747,7 +753,9 @@ async function send() {
       const { error } = await sb.storage.from('room-images').upload(image_path, blob, { contentType: 'image/jpeg' });
       if (error) throw new Error('사진을 올리지 못했어요: ' + error.message);
     }
-    const mentions = parseMentions(text, aiNames());
+    let mentions = parseMentions(text, aiNames());
+    // "퇴근"만 말해도 모든 AI가 짧게 인사하고 물러가요
+    if (!mentions.length && isOffDuty(text)) mentions = aiNames();
     const { data: msg, error } = await sb
       .from('messages')
       .insert({ room_id: S.room.id, sender_type: 'human', sender_name: myName(), content: text || '(사진)', mentions, image_path })

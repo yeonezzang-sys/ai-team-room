@@ -11,8 +11,8 @@
 // =====================================================================
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { buildPrompt } from '../_shared/room-logic.js';
-import { loadContext, postReply, afterReply, pendingFor, recentImages, geminiImageMaker, setStatus } from '../_shared/room-server.js';
+import { buildPrompt, isOffDuty } from '../_shared/room-logic.js';
+import { loadContext, postReply, afterReply, pendingFor, recentImages, geminiImageMaker, setStatus, latestStopId } from '../_shared/room-server.js';
 
 const makeImage = geminiImageMaker(Deno.env.get('GEMINI_API_KEY'), Deno.env.get('GEMINI_IMAGE_MODEL'));
 
@@ -262,6 +262,22 @@ async function postReplyTool(me: Identity, args: { room_id?: string; reply_to?: 
   }
   const trigger: Record<string, unknown> = found || { id: 0, chain_depth: 0 };
 
+  // 이 요청 뒤에 사람이 "멈춰/퇴근"이라고 했으면 올리지 않아요
+  const stopId = await latestStopId(db, room.id);
+  if (stopId > ((trigger.id as number) || 0)) {
+    await setStatus(db, room.id, me.ai_name, 'idle');
+    const { data: stopMsg } = await db.from('messages').select('content, mentions').eq('id', stopId).single();
+    const off = isOffDuty(stopMsg?.content);
+    const calledMe = (stopMsg?.mentions || []).includes(me.ai_name);
+    return (
+      `이 답은 올리지 않았어요. 사람이 #${stopId}에서 "${String(stopMsg?.content || '').slice(0, 40)}"라고 했어요. 하던 작업은 여기서 멈추세요. ` +
+      (calledMe
+        ? `대신 post_reply 를 reply_to ${stopId} 로 불러 ${off ? '짧은 퇴근 인사 한두 문장' : '"멈출게요" 정도의 한 문장'}만 올리세요. `
+        : '') +
+      (off ? '그다음 대화를 마치고 사용자에게 퇴근한다고 짧게 알려 주세요.' : '그다음 wait_for_reply 로 대기하세요.')
+    );
+  }
+
   const ctx = await loadContext(db, (trigger.id as number) || (pending[0]?.id ?? 0)).catch(() => null);
   const ais = ctx?.ais || (await db.from('room_ais').select('*').eq('room_id', room.id)).data || [];
   const reply = await postReply(db, { room, ais, trigger, self: me.ai_name, text: content, makeImage });
@@ -272,7 +288,7 @@ async function postReplyTool(me: Identity, args: { room_id?: string; reply_to?: 
   await setStatus(db, room.id, me.ai_name, 'idle');
 
   const freshRoom = (await db.from('rooms').select('*').eq('id', room.id).single()).data || room;
-  await afterReply(db, { room: freshRoom, ais, reply, callApiAi });
+  await afterReply(db, { room: freshRoom, ais, reply, callApiAi, triggerId: (trigger.id as number) || 0 });
   const called = (reply.mentions || []).length ? ` 답에서 부른 AI: ${reply.mentions.join(', ')}.` : '';
   return `'${room.name}' 방에 #${reply.id} 로 올렸어요.${called} 끝내지 말고 wait_for_reply 로 계속 방을 지키세요 (after_id 는 처음 받은 대기 기준 번호 그대로).`;
 }
@@ -353,11 +369,7 @@ async function latestMessageId(roomIds: string[]) {
 
 const POLL_MS = 5000; // 5초마다 확인
 const IDLE_LIMIT_MS = 30 * 60000; // 30분 동안 방에 아무 글도 없으면 사용량 보호를 위해 대기를 끝냄
-// "다들 퇴근해", "퇴근!", "@모두 퇴근하세요" 처럼 퇴근 한마디만 있는 글 (글감 속 '퇴근길' 같은 말은 아님)
-const isOffDuty = (text: string) =>
-  /^(다들|모두|이제|오늘은)?\s*퇴근(해|해요|하세요|하자|합시다)?[\s.!~ㅎㅋ^]*$/.test(
-    String(text || '').replace(/@\S+/g, '').trim(),
-  );
+// 퇴근 명령 판별(isOffDuty)은 room-logic.js 에 있어요. "@모두 테스트 끝, 퇴근!" 같은 짧은 글도 퇴근으로 봐요.
 
 // 출근 중 대기: 나를 부르는 요청이 오거나, 사람이 "퇴근"이라고 할 때까지 방을 지켜요
 async function waitForReply(me: Identity, args: { room_id?: string; after_id?: number; seconds?: number }) {
@@ -373,11 +385,16 @@ async function waitForReply(me: Identity, args: { room_id?: string; after_id?: n
 
   for (;;) {
     // 1) 사람이 "퇴근"이라고 했는지
-    let q = db.from('messages').select('id, sender_name, content').in('room_id', ids).eq('sender_type', 'human');
+    let q = db.from('messages').select('id, room_id, sender_name, content').in('room_id', ids).eq('sender_type', 'human');
     if (afterId) q = q.gt('id', afterId);
     const { data: humans } = await q.order('id', { ascending: false }).limit(5);
     const off = (humans || []).find((m: { content: string }) => isOffDuty(m.content));
-    if (off) return `${off.sender_name}님이 "퇴근"이라고 했어요. 대기를 끝내고, 오늘 한 일을 한두 줄로 알려 주세요.`;
+    if (off) {
+      return (
+        `${off.sender_name}님이 #${off.id}에서 "퇴근"이라고 했어요. 하던 일은 멈추고, post_reply 를 room_id "${off.room_id}", reply_to ${off.id} 로 불러 ` +
+        `짧은 퇴근 인사 한두 문장만 방에 올리세요(아무도 부르지 말고). 그다음 대기를 끝내고 사용자에게 오늘 한 일을 한두 줄로 알려 주세요.`
+      );
+    }
 
     // 2) 나를 부른 요청이 있는지
     for (const room of list) {
