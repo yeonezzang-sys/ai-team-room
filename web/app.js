@@ -557,10 +557,14 @@ function messageEl(m) {
     if (isOwner()) {
       const del = h('<button>삭제</button>');
       del.onclick = async () => {
-        if (!confirm('이 메시지를 지울까요?')) return;
+        if (!confirm(m.image_path ? '이 메시지와 사진을 지울까요? 사진 파일도 저장소에서 지워져요.' : '이 메시지를 지울까요?')) return;
         const { error } = await sb.from('messages').delete().eq('id', m.id);
         if (error) toast('지우지 못했어요: ' + error.message);
         else {
+          if (m.image_path) {
+            const r = await sb.storage.from('room-images').remove([m.image_path]);
+            if (r.error) toast('메시지는 지웠는데 사진 파일은 못 지웠어요: ' + r.error.message, 5000);
+          }
           S.messages = S.messages.filter((x) => x.id !== m.id);
           wrap.remove();
         }
@@ -1115,7 +1119,14 @@ function openSettingsModal() {
   );
 
   m.querySelector('#del-room').onclick = async () => {
-    if (!confirm('방과 대화 기록이 모두 지워져요. 삭제할까요?')) return;
+    if (!confirm('방과 대화 기록, 사진이 모두 지워져요. 삭제할까요?')) return;
+    // 방을 지우기 전에 이 방의 사진 파일부터 지워요 (방이 없어지면 지울 권한도 사라져요)
+    for (;;) {
+      const { data: files } = await sb.storage.from('room-images').list(S.room.id, { limit: 100 });
+      if (!files?.length) break;
+      const r = await sb.storage.from('room-images').remove(files.map((f) => `${S.room.id}/${f.name}`));
+      if (r.error) return toast('사진 파일을 지우지 못해서 방 삭제를 멈췄어요: ' + r.error.message, 5000);
+    }
     const { error } = await sb.from('rooms').delete().eq('id', S.room.id);
     if (error) return toast('삭제하지 못했어요: ' + error.message);
     closeModal();

@@ -344,3 +344,11 @@ create policy room_images_insert on storage.objects for insert to authenticated
     bucket_id = 'room-images'
     and public.is_room_member(((storage.foldername(name))[1])::uuid)
   );
+
+-- 방장은 자기 방의 사진 파일을 지울 수 있어요 (사진 메시지나 방을 지울 때 파일도 같이 지워요)
+drop policy if exists room_images_delete on storage.objects;
+create policy room_images_delete on storage.objects for delete to authenticated
+  using (
+    bucket_id = 'room-images'
+    and public.is_room_owner(((storage.foldername(name))[1])::uuid)
+  );
