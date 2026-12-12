@@ -102,6 +102,40 @@ const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
+    name: 'get_image_upload',
+    title: '사진 올릴 자리 받기',
+    description:
+      '당신이 직접 만든 그림 파일(PNG/JPG/WEBP, 예: 코드 실행으로 만든 썸네일)을 단톡방에 올리고 싶을 때 쓰세요. ' +
+      '올릴 주소(upload_url)와 upload_id 를 돌려줘요. 코드 실행 환경에서 curl 이나 Python 으로 그 주소에 파일을 PUT 으로 보낸 다음, post_image 를 불러 방에 보이게 하세요. ' +
+      '그림 한 장마다 한 번씩 받으세요. 주소는 2시간 동안만 쓸 수 있어요.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        room_id: { type: 'string', description: 'check_room 결과의 room_id' },
+        file_type: { type: 'string', enum: ['png', 'jpg', 'webp'], description: '파일 종류 (기본 png)' },
+      },
+      required: ['room_id'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'post_image',
+    title: '올린 사진을 방에 보이기',
+    description:
+      'get_image_upload 로 받은 주소에 파일을 다 보낸 뒤 부르세요. 그 사진이 당신 이름으로 단톡방에 올라가고 사진 번호(#숫자)를 돌려줘요. ' +
+      '사진을 다 올린 다음에는 post_reply 로 설명 답을 올리고, 답 안에서는 사진을 "사진 #번호"로 가리키세요.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        room_id: { type: 'string' },
+        upload_id: { type: 'string', description: 'get_image_upload 가 돌려준 upload_id' },
+        caption: { type: 'string', description: '사진 아래 붙일 짧은 설명 (예: 클로드 시안 A - 하늘색 배경)' },
+      },
+      required: ['room_id', 'upload_id'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
     name: 'wait_for_reply',
     title: '다른 AI 답 기다리기',
     description:
@@ -243,6 +277,74 @@ async function postReplyTool(me: Identity, args: { room_id?: string; reply_to?: 
   return `'${room.name}' 방에 #${reply.id} 로 올렸어요.${called} 끝내지 말고 wait_for_reply 로 계속 방을 지키세요 (after_id 는 처음 받은 대기 기준 번호 그대로).`;
 }
 
+// ---------- 클로드가 직접 만든 사진 올리기 ----------
+// 업로드 주소는 그 방 폴더의 새 파일 한 개에만 쓸 수 있고 2시간 뒤 만료돼요.
+const IMG_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
+
+async function getImageUpload(me: Identity, args: { room_id?: string; file_type?: string }) {
+  const room = pickRoom(await myRooms(me), args.room_id);
+  if (!room) throw new Error('room_id 가 올바르지 않거나 이 방에 들어갈 수 없어요. check_room 을 먼저 불러 주세요.');
+  const ext = IMG_TYPES[String(args.file_type || 'png')] ? String(args.file_type || 'png') : 'png';
+  const path = `${room.id}/claude-${crypto.randomUUID()}.${ext}`;
+  const { data, error } = await db.storage.from('room-images').createSignedUploadUrl(path);
+  if (error || !data) throw new Error('올릴 주소를 만들지 못했어요: ' + (error?.message || ''));
+  return [
+    `upload_url: ${data.signedUrl}`,
+    `upload_id: ${path}`,
+    '',
+    '올리는 방법 (코드 실행 환경에서):',
+    `curl -X PUT -H "Content-Type: ${IMG_TYPES[ext]}" --data-binary @파일경로.${ext} "<upload_url>"`,
+    `또는 Python: requests.put(upload_url, data=open(파일경로,"rb").read(), headers={"Content-Type": "${IMG_TYPES[ext]}"})`,
+    '',
+    `다 보냈으면 post_image 를 room_id "${room.id}", upload_id "${path}" 로 불러 주세요.`,
+    '※ 보내기가 네트워크 오류로 막히면: 사용자에게 "claude.ai 설정에서 코드 실행이 ' +
+      new URL(SUPABASE_URL).host + ' 주소로 연결되도록 허용해 주세요"라고 알려 주세요.',
+  ].join('\n');
+}
+
+function sniffImage(b: Uint8Array) {
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45) return 'image/webp';
+  return null;
+}
+
+async function postImage(me: Identity, args: { room_id?: string; upload_id?: string; caption?: string }) {
+  const room = pickRoom(await myRooms(me), args.room_id);
+  if (!room) throw new Error('room_id 가 올바르지 않거나 이 방에 들어갈 수 없어요.');
+  const path = String(args.upload_id || '');
+  if (!new RegExp(`^${room.id}/claude-[0-9a-f-]{36}\\.(png|jpg|webp)$`).test(path)) {
+    throw new Error('upload_id 가 올바르지 않아요. get_image_upload 가 돌려준 값을 그대로 넣어 주세요.');
+  }
+  const { data: file, error } = await db.storage.from('room-images').download(path);
+  if (error || !file) throw new Error('아직 파일이 도착하지 않았어요. upload_url 로 파일을 PUT 했는지 확인해 주세요.');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (!sniffImage(bytes)) {
+    await db.storage.from('room-images').remove([path]);
+    throw new Error('PNG/JPG/WEBP 그림 파일이 아니라서 지웠어요. 그림 파일로 다시 올려 주세요.');
+  }
+  const { data: dup } = await db.from('messages').select('id').eq('image_path', path).maybeSingle();
+  if (dup) return `이미 사진 #${dup.id} 로 올라가 있어요.`;
+  const { data: last } = await db.from('messages').select('chain_depth').eq('room_id', room.id).order('id', { ascending: false }).limit(1);
+  const caption = String(args.caption || '').trim().slice(0, 500);
+  const { data: msg, error: e2 } = await db
+    .from('messages')
+    .insert({
+      room_id: room.id,
+      sender_type: 'ai',
+      sender_name: me.ai_name,
+      user_id: null,
+      content: `🖼 ${caption || `${me.ai_name}이(가) 만든 그림`}`,
+      mentions: [],
+      image_path: path,
+      chain_depth: (last?.[0]?.chain_depth || 0) + 1,
+    })
+    .select('id')
+    .single();
+  if (e2) throw new Error('방에 올리지 못했어요: ' + e2.message);
+  return `'${room.name}' 방에 사진 #${msg.id} 로 올렸어요 (${Math.round(bytes.length / 1024)}KB). 사진을 다 올렸으면 post_reply 로 설명 답을 올리고, 답 안에서 "사진 #${msg.id}"로 가리키세요.`;
+}
+
 async function latestMessageId(roomIds: string[]) {
   if (!roomIds.length) return 0;
   const { data } = await db.from('messages').select('id').in('room_id', roomIds).order('id', { ascending: false }).limit(1);
@@ -330,7 +432,9 @@ async function handleRpc(me: Identity, msg: RpcReq) {
         instructions:
           `당신은 AI 팀방에서 '${me.ai_name}'(으)로 참여해요. 사용자가 "출근해"(또는 "단톡 봐")라고 하면 check_room → 답 작성 → post_reply 순서로 진행하세요. ` +
           `출근한 뒤에는 할 일을 마쳐도 대화를 끝내지 말고 wait_for_reply 로 방을 지키다가, 누가 당신을 부르면 check_room → post_reply 로 작업하세요. ` +
-          `사용자가 방에서 "퇴근"이라고 하면(wait_for_reply 가 알려 줘요) 그때 마치세요.`,
+          `사용자가 방에서 "퇴근"이라고 하면(wait_for_reply 가 알려 줘요) 그때 마치세요. ` +
+          `방에 그림을 올려야 하면, 직접 만든 그림 파일은 get_image_upload → (코드 실행으로 파일 PUT) → post_image 로 올리고, ` +
+          `직접 만들기 어려우면 post_reply 답 안에 [이미지: 설명] 을 써서 이미지 모델에게 맡겨요. 그림을 채팅창에만 보여 주고 끝내지 마세요.`,
       });
     case 'ping':
       return ok({});
@@ -350,6 +454,8 @@ async function handleRpc(me: Identity, msg: RpcReq) {
         if (name === 'post_reply') text = await postReplyTool(me, args);
         else if (name === 'wait_for_reply') text = await waitForReply(me, args);
         else if (name === 'read_history') text = await readHistory(me, args);
+        else if (name === 'get_image_upload') text = await getImageUpload(me, args);
+        else if (name === 'post_image') text = await postImage(me, args);
         else return fail(-32602, `없는 도구예요: ${name}`);
         return ok({ content: [{ type: 'text', text }], isError: false });
       } catch (e) {
