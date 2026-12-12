@@ -384,19 +384,24 @@ function renderAiStrip() {
         const n = pendingCount(a.ai_name);
         label = n ? `요청 ${n}건 · 앱에서 "단톡 봐"` : '앱에서 "단톡 봐"';
       }
-      if (a.provider === 'claude_code_bridge' && !bridgeOnline) {
-        label = 'PC 연결 꺼짐';
-        off = true;
+      if (a.provider === 'claude_code_bridge') {
+        if (bridgeOnline) label = 'PC 자동 답';
+        else {
+          // PC가 꺼져 있으면 앱에서 "단톡 봐"로 대신 답해요
+          const n = pendingCount(a.ai_name);
+          label = n ? `요청 ${n}건 · PC 꺼짐, 앱에서 "단톡 봐"` : 'PC 꺼짐 · 앱에서 "단톡 봐"';
+        }
       }
       if (writing) label = '작성 중…';
-      const pend = a.provider === 'chat_connector' && pendingCount(a.ai_name) ? 'pending' : '';
+      const viaApp = a.provider === 'chat_connector' || (a.provider === 'claude_code_bridge' && !bridgeOnline);
+      const pend = viaApp && pendingCount(a.ai_name) ? 'pending' : '';
       return `<span class="ai-chip ${writing ? 'writing' : ''} ${off ? 'off' : ''} ${pend}" data-ai="${esc(a.ai_name)}" title="${esc(providerLabel(a.provider))}">
         <span class="dot" style="background:${esc(a.color)}"></span>${esc(a.ai_name)} <span class="state">${label}</span></span>`;
     })
     .join('');
   el.querySelectorAll('.ai-chip').forEach((chip) => {
     const a = aiByName(chip.dataset.ai);
-    if (a?.provider === 'chat_connector') {
+    if (a?.provider === 'chat_connector' || a?.provider === 'claude_code_bridge') {
       chip.style.cursor = 'pointer';
       chip.onclick = () => openAiApp(a.ai_name);
     }
@@ -762,7 +767,10 @@ function dispatchToAis(msg) {
       toast(`${name}에게 요청했어요. ${link.label}에서 "단톡 봐"라고 말해 주세요. (위쪽 ${name} 칩을 누르면 바로 열려요)`, 5000);
     } else if (ai.provider === 'claude_code_bridge') {
       const online = S.heartbeatAt && Date.now() - S.heartbeatAt.getTime() < 90000;
-      if (!online) toast(`${name}는 PC의 연결 프로그램이 켜져야 답해요. 켜지면 바로 이어서 답해요.`, 5000);
+      if (!online) {
+        const link = appLinkFor(name);
+        toast(`${name}에게 요청했어요. PC 연결이 꺼져 있어서 ${link.label}에서 "단톡 봐"라고 말해 주세요. (PC가 켜지면 자동으로 답해요)`, 5000);
+      }
     }
   }
 }
@@ -1112,7 +1120,7 @@ async function openConnectorModal() {
   const own = S.rooms.filter((r) => r.owner === uid).map((r) => r.id);
   let names = [];
   if (own.length) {
-    const { data } = await sb.from('room_ais').select('ai_name, room_id').eq('provider', 'chat_connector');
+    const { data } = await sb.from('room_ais').select('ai_name, room_id').in('provider', ['chat_connector', 'claude_code_bridge']);
     names = [...new Set((data || []).filter((a) => own.includes(a.room_id)).map((a) => a.ai_name))];
   }
   const { data: tokens } = await sb.from('connector_tokens').select('*');

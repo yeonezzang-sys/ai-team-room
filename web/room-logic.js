@@ -26,7 +26,7 @@ export function parseMentions(text, aiNames, self = null) {
 const PROVIDER_LABEL = {
   chat_connector: 'AI 앱 연결 - 사람이 앱에서 "단톡 봐"라고 할 때 답함',
   openai_api: 'OpenAI API',
-  claude_code_bridge: 'J님 컴퓨터의 Claude Code',
+  claude_code_bridge: 'J님 컴퓨터의 Claude Code (PC가 꺼져 있으면 앱에서 "단톡 봐")',
   claude_api: 'Claude API',
   gemini_api: 'Gemini API',
   manual_gpt: '사람이 복사해서 물어보는 ChatGPT',

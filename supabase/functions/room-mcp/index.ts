@@ -11,7 +11,7 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { buildPrompt } from '../_shared/room-logic.js';
-import { loadContext, postReply, afterReply, pendingFor, downloadImageBase64 } from '../_shared/room-server.js';
+import { loadContext, postReply, afterReply, pendingFor, downloadImageBase64, setStatus } from '../_shared/room-server.js';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -37,9 +37,14 @@ async function identify(req: Request): Promise<Identity | null> {
   return data as Identity;
 }
 
-// 이 AI가 들어갈 수 있는 방: 주소 주인이 멤버이고, 그 방에 이 이름의 '앱 연결' AI가 있는 방
+// 이 AI가 들어갈 수 있는 방: 주소 주인이 멤버이고, 그 방에 이 이름의 '앱 연결' 또는 'PC 연결' AI가 있는 방
+// (PC 연결 방도 받는 이유: PC가 꺼져 있을 때 앱에서 "단톡 봐"로 대신 답할 수 있게)
 async function myRooms(me: Identity): Promise<Room[]> {
-  const { data: ais } = await db.from('room_ais').select('room_id').eq('ai_name', me.ai_name).eq('provider', 'chat_connector');
+  const { data: ais } = await db
+    .from('room_ais')
+    .select('room_id')
+    .eq('ai_name', me.ai_name)
+    .in('provider', ['chat_connector', 'claude_code_bridge']);
   const ids = (ais || []).map((a: { room_id: string }) => a.room_id);
   if (!ids.length) return [];
   const { data: mem } = await db.from('room_members').select('room_id').eq('user_id', me.owner);
@@ -113,7 +118,7 @@ async function checkRoom(me: Identity, args: { room?: string }): Promise<{ text:
   const images: { data: string; mimeType: string }[] = [];
   const rooms = await myRooms(me);
   if (!rooms.length) {
-    return { images, text: `'${me.ai_name}'(으)로 들어갈 수 있는 방이 없어요. 웹 화면의 방 설정에서 AI 이름을 '${me.ai_name}', 연결 방식을 'AI 앱 연결'로 맞춰 주세요.` };
+    return { images, text: `'${me.ai_name}'(으)로 들어갈 수 있는 방이 없어요. 웹 화면의 방 설정에서 AI 이름을 '${me.ai_name}', 연결 방식을 'AI 앱 연결' 또는 'PC 연결'로 맞춰 주세요.` };
   }
   const target = args.room ? pickRoom(rooms, args.room) : null;
   if (args.room && !target) return { images, text: `'${args.room}' 방을 찾지 못했어요. 들어갈 수 있는 방: ${rooms.map((r) => r.name).join(', ')}` };
@@ -128,6 +133,8 @@ async function checkRoom(me: Identity, args: { room?: string }): Promise<{ text:
       continue;
     }
     const latest = pending[pending.length - 1];
+    // '작성 중' 표시: 화면에 보이고, PC 연결 프로그램이 같은 요청에 겹쳐 답하지 않게 해요
+    await setStatus(db, room.id, me.ai_name, 'writing');
     const ctx = await loadContext(db, latest.id);
     if (latest.image_path && images.length < 3) {
       try {
@@ -199,6 +206,7 @@ async function postReplyTool(me: Identity, args: { room_id?: string; reply_to?: 
   // 이 답으로 처리한 요청들 표시 (reply_to 까지)
   const upto = (trigger.id as number) || Infinity;
   for (const p of pending) if (p.id <= upto) await db.rpc('mark_handled', { msg_id: p.id, ai: me.ai_name });
+  await setStatus(db, room.id, me.ai_name, 'idle');
 
   const freshRoom = (await db.from('rooms').select('*').eq('id', room.id).single()).data || room;
   await afterReply(db, { room: freshRoom, ais, reply, callApiAi });
