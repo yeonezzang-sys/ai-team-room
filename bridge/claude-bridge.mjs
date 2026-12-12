@@ -177,7 +177,7 @@ export async function findWork() {
   const jobs = [];
   const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
   for (const a of bridgeAis || []) {
-    // 앱에서 "단톡 봐"로 이미 답을 쓰는 중이면(10분 이내) 겹쳐 답하지 않고 기다려요
+    // 앱에서 "출근해"로 이미 답을 쓰는 중이면(10분 이내) 겹쳐 답하지 않고 기다려요
     const { data: st } = await db
       .from('ai_status')
       .select('state, updated_at')

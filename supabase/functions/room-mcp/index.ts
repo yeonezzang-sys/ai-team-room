@@ -2,7 +2,8 @@
 // 단톡방 출입 주소 (MCP 서버)
 //
 // Claude 앱(나중에는 Gemini 앱, ChatGPT도)에 '사용자 지정 커넥터'로 이 주소를 등록하면
-// 앱에서 "단톡 봐"라고 할 때 AI가 직접 방을 읽고 답을 올려요. AI 앱 구독으로 답해요.
+// 앱에서 "출근해"라고 하면 AI가 직접 방을 읽고 답을 올려요. AI 앱 구독으로 답해요.
+// 출근한 뒤에는 15초마다 방을 확인하며 대기하다가, 방에서 사람이 "퇴근"이라고 하면 끝내요.
 //
 // 주소 모양: https://(프로젝트).supabase.co/functions/v1/room-mcp/(출입 비밀 문자열)
 //   비밀 문자열은 웹 화면의 '🔑 AI 앱 연결 주소'에서 만들어요. 한 주소 = 한 AI 이름.
@@ -71,7 +72,7 @@ const TOOLS = [
     name: 'check_room',
     title: '단톡방 확인',
     description:
-      '사용자가 "단톡 봐", "단톡방 확인", "방 봐 줘"처럼 말하면 가장 먼저 이 도구를 부르세요. ' +
+      '사용자가 "출근해"(또는 "단톡 봐", "단톡방 확인", "방 봐 줘")라고 말하면 가장 먼저 이 도구를 부르세요. ' +
       'AI 팀방(사람과 여러 AI가 함께 쓰는 단톡방)에서 당신에게 온 새 요청과, 답할 때 지켜야 할 방 규칙·역할·최근 대화를 돌려줘요. ' +
       '결과를 읽고 요청에 맞는 답을 만든 다음 반드시 post_reply 로 방에 올리세요. 채팅창에는 답 전문을 다시 쓰지 말고 무엇을 올렸는지 한두 줄만 알려 주세요.',
     inputSchema: {
@@ -96,6 +97,23 @@ const TOOLS = [
       required: ['room_id', 'content'],
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'wait_for_reply',
+    title: '다른 AI 답 기다리기',
+    description:
+      '출근한 동안(사용자가 방에서 "퇴근"이라고 하기 전까지) 이 도구로 방을 지키며 대기하세요. 15초마다 방을 확인해요. ' +
+      '누군가(사람이나 다른 AI) 당신을 부르면 바로 알려 줘요. 그러면 check_room → 답 작성 → post_reply 로 작업한 뒤 다시 이 도구를 부르세요. ' +
+      '"계속 대기"라고 나오면 같은 after_id 로 이 도구를 다시 부르세요. "퇴근"이나 "대기 끝"이라고 나오면 그때만 작업을 마치고 사용자에게 짧게 알려 주세요.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        room_id: { type: 'string', description: '지킬 방의 room_id. 비우면 들어갈 수 있는 모든 방을 지켜요.' },
+        after_id: { type: 'integer', description: 'check_room 결과의 "대기 기준 번호". 이 번호 뒤에 나온 "퇴근"만 퇴근으로 봐요.' },
+        seconds: { type: 'integer', description: '이번에 최대 몇 초 기다릴지 (30~120, 기본 90). 끝나면 다시 부르면 돼요.' },
+      },
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
     name: 'read_history',
@@ -162,10 +180,16 @@ async function checkRoom(me: Identity, args: { room?: string }): Promise<{ text:
         .join('\n'),
     );
   }
+  const lastId = await latestMessageId(list.map((r) => r.id));
+  const dutyNote =
+    `대기 기준 번호: ${lastId}\n` +
+    `→ 출근 중이에요. 할 일을 마친 뒤에도 끝내지 말고 wait_for_reply 를 after_id ${lastId}` +
+    `${target ? `, room_id "${target.id}"` : ''} 로 불러 방을 지키세요. 사용자가 방에서 "퇴근"이라고 하면 그때 마쳐요.`;
   if (!out.length) {
-    return { images, text: `지금 '${me.ai_name}'에게 온 새 요청이 없어요. (확인한 방: ${idle.join(', ')})\n사용자에게 "새 요청이 없어요"라고 짧게 알려 주세요.` };
+    return { images, text: `지금 '${me.ai_name}'에게 온 새 요청이 없어요. (확인한 방: ${idle.join(', ')})\n${dutyNote}` };
   }
   if (idle.length) out.push(`(새 요청이 없는 방: ${idle.join(', ')})`);
+  out.push(dutyNote);
   return { images, text: out.join('\n\n') };
 }
 
@@ -210,8 +234,64 @@ async function postReplyTool(me: Identity, args: { room_id?: string; reply_to?: 
 
   const freshRoom = (await db.from('rooms').select('*').eq('id', room.id).single()).data || room;
   await afterReply(db, { room: freshRoom, ais, reply, callApiAi });
-  const called = (reply.mentions || []).length ? ` 답에서 부른 AI: ${reply.mentions.join(', ')}` : '';
-  return `'${room.name}' 방에 #${reply.id} 로 올렸어요.${called}`;
+  const called = (reply.mentions || []).length ? ` 답에서 부른 AI: ${reply.mentions.join(', ')}.` : '';
+  return `'${room.name}' 방에 #${reply.id} 로 올렸어요.${called} 끝내지 말고 wait_for_reply 로 계속 방을 지키세요 (after_id 는 처음 받은 대기 기준 번호 그대로).`;
+}
+
+async function latestMessageId(roomIds: string[]) {
+  if (!roomIds.length) return 0;
+  const { data } = await db.from('messages').select('id').in('room_id', roomIds).order('id', { ascending: false }).limit(1);
+  return (data || [])[0]?.id || 0;
+}
+
+const POLL_MS = 15000; // 15초마다 확인
+const IDLE_LIMIT_MS = 30 * 60000; // 30분 동안 방에 아무 글도 없으면 사용량 보호를 위해 대기를 끝냄
+// "다들 퇴근해", "퇴근!", "@모두 퇴근하세요" 처럼 퇴근 한마디만 있는 글 (글감 속 '퇴근길' 같은 말은 아님)
+const isOffDuty = (text: string) =>
+  /^(다들|모두|이제|오늘은)?\s*퇴근(해|해요|하세요|하자|합시다)?[\s.!~ㅎㅋ^]*$/.test(
+    String(text || '').replace(/@\S+/g, '').trim(),
+  );
+
+// 출근 중 대기: 나를 부르는 요청이 오거나, 사람이 "퇴근"이라고 할 때까지 방을 지켜요
+async function waitForReply(me: Identity, args: { room_id?: string; after_id?: number; seconds?: number }) {
+  const rooms = await myRooms(me);
+  const target = args.room_id ? pickRoom(rooms, args.room_id) : null;
+  if (args.room_id && !target) throw new Error('room_id 가 올바르지 않아요. check_room 결과의 room_id 를 써 주세요.');
+  const list = target ? [target] : rooms;
+  if (!list.length) return '지킬 방이 없어요. 대기를 끝내요.';
+  const ids = list.map((r) => r.id);
+  const afterId = Number(args.after_id) || 0;
+  const seconds = Math.max(30, Math.min(120, Number(args.seconds) || 90));
+  const deadline = Date.now() + seconds * 1000;
+
+  for (;;) {
+    // 1) 사람이 "퇴근"이라고 했는지
+    let q = db.from('messages').select('id, sender_name, content').in('room_id', ids).eq('sender_type', 'human');
+    if (afterId) q = q.gt('id', afterId);
+    const { data: humans } = await q.order('id', { ascending: false }).limit(5);
+    const off = (humans || []).find((m: { content: string }) => isOffDuty(m.content));
+    if (off) return `${off.sender_name}님이 "퇴근"이라고 했어요. 대기를 끝내고, 오늘 한 일을 한두 줄로 알려 주세요.`;
+
+    // 2) 나를 부른 요청이 있는지
+    for (const room of list) {
+      const pending = await pendingFor(db, room.id, me.ai_name, room.ai_chain_limit);
+      if (pending.length) {
+        const from = [...new Set(pending.map((p: { sender_name: string }) => p.sender_name))].join(', ');
+        return `'${room.name}' 방에서 ${from}이(가) 당신을 불렀어요 (요청 ${pending.length}개). check_room 을 room "${room.id}" 로 불러 작업하고, 올린 뒤 다시 wait_for_reply 로 대기하세요.`;
+      }
+    }
+
+    // 3) 너무 오래 조용하면 끝내기 (깜빡하고 퇴근을 안 했을 때 사용량 보호)
+    const { data: last } = await db.from('messages').select('created_at').in('room_id', ids).order('id', { ascending: false }).limit(1);
+    const lastAt = last?.[0]?.created_at ? new Date(last[0].created_at).getTime() : 0;
+    if (lastAt && Date.now() - lastAt > IDLE_LIMIT_MS) {
+      return '30분 동안 방에 새 글이 없어서 대기를 끝내요. 사용자에게 "조용해서 먼저 퇴근했어요. 필요하면 출근해라고 불러 주세요."라고 알려 주세요.';
+    }
+
+    if (Date.now() + POLL_MS > deadline) break;
+    await new Promise((r) => setTimeout(r, POLL_MS));
+  }
+  return `계속 대기: 아직 퇴근 전이에요. wait_for_reply 를 after_id ${afterId}${target ? `, room_id "${target.id}"` : ''} 로 다시 불러 주세요.`;
 }
 
 async function readHistory(me: Identity, args: { room_id?: string; before_id?: number; limit?: number }) {
@@ -243,7 +323,9 @@ async function handleRpc(me: Identity, msg: RpcReq) {
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'ai-team-room', title: 'AI 팀방', version: '1.0.0' },
         instructions:
-          `당신은 AI 팀방에서 '${me.ai_name}'(으)로 참여해요. 사용자가 "단톡 봐"라고 하면 check_room → 답 작성 → post_reply 순서로 진행하세요.`,
+          `당신은 AI 팀방에서 '${me.ai_name}'(으)로 참여해요. 사용자가 "출근해"(또는 "단톡 봐")라고 하면 check_room → 답 작성 → post_reply 순서로 진행하세요. ` +
+          `출근한 뒤에는 할 일을 마쳐도 대화를 끝내지 말고 wait_for_reply 로 방을 지키다가, 누가 당신을 부르면 check_room → post_reply 로 작업하세요. ` +
+          `사용자가 방에서 "퇴근"이라고 하면(wait_for_reply 가 알려 줘요) 그때 마치세요.`,
       });
     case 'ping':
       return ok({});
@@ -261,6 +343,7 @@ async function handleRpc(me: Identity, msg: RpcReq) {
         }
         let text: string;
         if (name === 'post_reply') text = await postReplyTool(me, args);
+        else if (name === 'wait_for_reply') text = await waitForReply(me, args);
         else if (name === 'read_history') text = await readHistory(me, args);
         else return fail(-32602, `없는 도구예요: ${name}`);
         return ok({ content: [{ type: 'text', text }], isError: false });

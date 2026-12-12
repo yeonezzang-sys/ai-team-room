@@ -382,14 +382,14 @@ function renderAiStrip() {
       if (a.provider === 'manual_gpt') label = '복사해서 묻기';
       if (a.provider === 'chat_connector') {
         const n = pendingCount(a.ai_name);
-        label = n ? `요청 ${n}건 · 앱에서 "단톡 봐"` : '앱에서 "단톡 봐"';
+        label = n ? `요청 ${n}건 · 앱에서 "출근해"` : '앱에서 "출근해"';
       }
       if (a.provider === 'claude_code_bridge') {
         if (bridgeOnline) label = 'PC 자동 답';
         else {
-          // PC가 꺼져 있으면 앱에서 "단톡 봐"로 대신 답해요
+          // PC가 꺼져 있으면 앱에서 "출근해"로 대신 답해요
           const n = pendingCount(a.ai_name);
-          label = n ? `요청 ${n}건 · PC 꺼짐, 앱에서 "단톡 봐"` : 'PC 꺼짐 · 앱에서 "단톡 봐"';
+          label = n ? `요청 ${n}건 · PC 꺼짐, 앱에서 "출근해"` : 'PC 꺼짐 · 앱에서 "출근해"';
         }
       }
       if (writing) label = '작성 중…';
@@ -419,13 +419,13 @@ function appLinkFor(name) {
   return APP_LINKS.find((l) => l.match.test(name)) || { label: 'AI 앱', url: '' };
 }
 
-// 칩을 누르면 "단톡 봐"를 복사하고 그 AI 앱을 열어요
+// 칩을 누르면 "출근해"를 복사하고 그 AI 앱을 열어요
 async function openAiApp(name) {
   const link = appLinkFor(name);
   try {
-    await navigator.clipboard.writeText('단톡 봐');
+    await navigator.clipboard.writeText('출근해');
   } catch {}
-  toast(`"단톡 봐"를 복사했어요. ${link.label}에 붙여넣어 보내 주세요.`, 4000);
+  toast(`"출근해"를 복사했어요. ${link.label}에 붙여넣어 보내 주세요.`, 4000);
   if (link.url) window.open(link.url, '_blank', 'noopener');
 }
 
@@ -764,12 +764,12 @@ function dispatchToAis(msg) {
       openGptModal(msg, name);
     } else if (ai.provider === 'chat_connector') {
       const link = appLinkFor(name);
-      toast(`${name}에게 요청했어요. ${link.label}에서 "단톡 봐"라고 말해 주세요. (위쪽 ${name} 칩을 누르면 바로 열려요)`, 5000);
+      toast(`${name}에게 요청했어요. ${link.label}에서 "출근해"라고 말해 주세요. (위쪽 ${name} 칩을 누르면 바로 열려요)`, 5000);
     } else if (ai.provider === 'claude_code_bridge') {
       const online = S.heartbeatAt && Date.now() - S.heartbeatAt.getTime() < 90000;
       if (!online) {
         const link = appLinkFor(name);
-        toast(`${name}에게 요청했어요. PC 연결이 꺼져 있어서 ${link.label}에서 "단톡 봐"라고 말해 주세요. (PC가 켜지면 자동으로 답해요)`, 5000);
+        toast(`${name}에게 요청했어요. PC 연결이 꺼져 있어서 ${link.label}에서 "출근해"라고 말해 주세요. (PC가 켜지면 자동으로 답해요)`, 5000);
       }
     }
   }
@@ -975,7 +975,7 @@ function openSettingsModal() {
     ${
       hasBridge
         ? `<div class="note">이 방에는 <b>내 컴퓨터 Claude Code(구독)</b>로 연결된 AI가 있어서 초대할 수 없어요. 구독 계정은 다른 사람이 쓰게 할 수 없어요. 지인과 쓰려면 '도우미방'을 새로 만들어 주세요.</div>`
-        : `${connectorAis.length ? `<div class="note">${esc(connectorAis.join(', '))}(AI 앱 연결)는 J님이 앱에서 "단톡 봐"라고 할 때만 답해요. 지인이 혼자 언제든 쓰게 하려면 연결 방식을 'Claude API 키'로 바꿔 주세요. 구독 계정을 지인이 직접 쓰게 하는 건 약관상 안 돼요.</div>` : ''}
+        : `${connectorAis.length ? `<div class="note">${esc(connectorAis.join(', '))}(AI 앱 연결)는 J님이 앱에서 "출근해"라고 할 때만 답해요. 지인이 혼자 언제든 쓰게 하려면 연결 방식을 'Claude API 키'로 바꿔 주세요. 구독 계정을 지인이 직접 쓰게 하는 건 약관상 안 돼요.</div>` : ''}
           <div class="row wrap">
             <button class="btn small" id="make-invite">${inviteUrl ? '새 초대 링크로 바꾸기' : '초대 링크 만들기'}</button>
             ${inviteUrl ? '<button class="btn ghost small" id="copy-invite">링크 복사</button><button class="btn danger small" id="stop-invite">초대 끄기</button>' : ''}
@@ -1150,12 +1150,12 @@ async function openConnectorModal() {
 
   const m = modal(`
     <h2>AI 앱 연결 주소</h2>
-    <p class="muted">이 주소를 AI 앱에 '사용자 지정 커넥터'로 한 번 등록하면, 그 앱에서 <b>"단톡 봐"</b>라고 할 때마다 AI가 방을 읽고 직접 답을 올려요. AI 앱 구독으로 답해요.</p>
+    <p class="muted">이 주소를 AI 앱에 '사용자 지정 커넥터'로 한 번 등록하면, 그 앱에서 <b>"출근해"</b>라고 할 때마다 AI가 방을 읽고 직접 답을 올려요. AI 앱 구독으로 답해요.</p>
     ${rows}
     <div class="note">
       <b>Claude 앱에 등록하는 법</b> (컴퓨터의 claude.ai에서 한 번만)<br>
       설정 → 커넥터 → <b>사용자 지정 커넥터 추가</b> → 이름 "AI 팀방", 주소 붙여넣기 → 로그인 방식은 <b>로그인 없음</b> → 추가<br>
-      등록한 뒤에는 폰 Claude 앱에서도 "단톡 봐"가 돼요. 처음 쓸 때 도구 사용을 허락할지 물으면 '항상 허용'을 눌러 주세요.
+      등록한 뒤에는 폰 Claude 앱에서도 "출근해"가 돼요. 처음 쓸 때 도구 사용을 허락할지 물으면 '항상 허용'을 눌러 주세요.
     </div>
     <div class="note">이 주소는 비밀번호와 같아요. 주소를 아는 사람은 이 AI 이름으로 J님 방에 글을 쓸 수 있어요. 남에게 보내지 말고, 새어 나갔다 싶으면 '새 주소로 바꾸기'를 눌러 주세요.</div>
     <div class="actions"><button class="btn ghost" data-close>닫기</button></div>`);

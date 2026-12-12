@@ -141,15 +141,15 @@ export const TEMPLATES = {
 };
 
 export const PROVIDER_OPTIONS = [
-  { value: 'chat_connector', label: 'AI 앱 연결 (Claude 앱 등에서 "단톡 봐"라고 하면 답함, 구독 사용)' },
+  { value: 'chat_connector', label: 'AI 앱 연결 (Claude 앱 등에서 "출근해"라고 하면 답함, 구독 사용)' },
   { value: 'gemini_api', label: 'Gemini API 키 (자동으로 바로 답함)' },
   { value: 'claude_api', label: 'Claude API 키 (자동으로 바로 답함, 쓴 만큼 요금)' },
   { value: 'openai_api', label: 'OpenAI API 키 (ChatGPT 자동 참여, 쓴 만큼 요금)' },
-  { value: 'claude_code_bridge', label: '내 컴퓨터 Claude Code (PC 켜져 있으면 자동 답함, 꺼져 있으면 앱에서 "단톡 봐")' },
+  { value: 'claude_code_bridge', label: '내 컴퓨터 Claude Code (PC 켜져 있으면 자동 답함, 꺼져 있으면 앱에서 "출근해")' },
   { value: 'manual_gpt', label: '복사·붙여넣기 (예전 방식, 추천 안 함)' },
 ];
 
-// AI 앱 바로가기 (칩을 누르면 "단톡 봐"를 복사하고 이 주소를 열어요)
+// AI 앱 바로가기 (칩을 누르면 "출근해"를 복사하고 이 주소를 열어요)
 export const APP_LINKS = [
   { match: /클로드|claude/i, label: 'Claude 앱', url: 'https://claude.ai/new' },
   { match: /제미나이|gemini/i, label: 'Gemini 앱', url: 'https://gemini.google.com/app' },
