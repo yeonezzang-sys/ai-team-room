@@ -1,5 +1,5 @@
 // AI 팀방 - 화면 프로그램
-import { TEMPLATES, PROVIDER_OPTIONS, APP_LINKS } from './templates.js';
+import { TEMPLATES, PROVIDER_OPTIONS, APP_LINKS, AI_PRESETS } from './templates.js';
 import { parseMentions, buildPrompt } from './room-logic.js';
 
 // ---------------------------------------------------------------------
@@ -1031,7 +1031,9 @@ function openSettingsModal() {
         (a, i) => `<div class="ai-edit" data-i="${i}">
         <div class="row"><input type="text" data-f="ai_name" value="${esc(a.ai_name)}" maxlength="12" style="padding:8px;border:1px solid var(--line);border-radius:8px">
           <input type="color" data-f="color" value="${esc(a.color)}"><button class="btn danger small" data-rm>빼기</button></div>
-        <select data-f="provider">${PROVIDER_OPTIONS.map((o) => `<option value="${o.value}" ${o.value === a.provider ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
+        <select data-f="provider">${PROVIDER_OPTIONS.filter((o) => !o.hidden || o.value === a.provider)
+          .map((o) => `<option value="${o.value}" ${o.value === a.provider ? 'selected' : ''}>${esc(o.label)}</option>`)
+          .join('')}</select>
         <textarea data-f="role_prompt" placeholder="이 AI의 역할">${esc(a.role_prompt)}</textarea>
       </div>`,
       )
@@ -1046,9 +1048,37 @@ function openSettingsModal() {
     });
   };
   renderAis();
-  m.querySelector('#add-ai').onclick = () => {
-    draft.push({ ai_name: '새AI', provider: 'gemini_api', color: '#8a6bd1', role_prompt: '' });
-    renderAis();
+  // '+ AI 추가' → 어떤 AI를 넣을지 고르기. 같은 AI를 또 고르면 '제미나이2'처럼 번호가 붙어요.
+  const nextName = (base) => {
+    const used = new Set(draft.map((a) => a.ai_name.trim()));
+    if (!used.has(base)) return base;
+    let n = 2;
+    while (used.has(base + n)) n++;
+    return base + n;
+  };
+  m.querySelector('#add-ai').onclick = (ev) => {
+    const btn = ev.currentTarget;
+    if (btn.nextElementSibling?.classList.contains('ai-pick')) return btn.nextElementSibling.remove();
+    const pick = document.createElement('div');
+    pick.className = 'row wrap ai-pick';
+    pick.style.margin = '8px 0';
+    pick.innerHTML =
+      AI_PRESETS.map((p, i) => `<button class="btn ghost small" data-p="${i}">${esc(p.name)}</button>`).join('') +
+      '<button class="btn ghost small" data-p="custom">직접 설정</button>';
+    btn.after(pick);
+    pick.querySelectorAll('[data-p]').forEach((b) => {
+      b.onclick = () => {
+        const p = AI_PRESETS[+b.dataset.p];
+        draft.push(
+          p
+            ? { ai_name: nextName(p.name), provider: p.provider, color: p.color, role_prompt: '' }
+            : { ai_name: nextName('새AI'), provider: 'gemini_api', color: '#8a6bd1', role_prompt: '' },
+        );
+        pick.remove();
+        renderAis();
+        toast(p ? `${draft[draft.length - 1].ai_name}을(를) 추가했어요. 역할을 적고 저장해 주세요.` : '이름과 연결 방식을 정하고 저장해 주세요.');
+      };
+    });
   };
 
   m.querySelector('#make-invite')?.addEventListener('click', async () => {

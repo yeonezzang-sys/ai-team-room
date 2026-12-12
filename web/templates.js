@@ -145,8 +145,15 @@ export const PROVIDER_OPTIONS = [
   { value: 'gemini_api', label: 'Gemini API 키 (자동으로 바로 답함)' },
   { value: 'claude_api', label: 'Claude API 키 (자동으로 바로 답함, 쓴 만큼 요금)' },
   { value: 'openai_api', label: 'OpenAI API 키 (ChatGPT 자동 참여, 쓴 만큼 요금)' },
-  { value: 'claude_code_bridge', label: '내 컴퓨터 Claude Code (PC 켜져 있으면 자동 답함, 꺼져 있으면 앱에서 "출근해")' },
+  { value: 'claude_code_bridge', label: '내 컴퓨터 Claude Code (PC 연결 프로그램, 지금은 안 씀)', hidden: true },
   { value: 'manual_gpt', label: '복사·붙여넣기 (예전 방식, 추천 안 함)' },
+];
+
+// 방 설정의 '+ AI 추가'에서 고르는 AI 종류. 같은 종류를 또 고르면 이름 뒤에 2, 3…이 붙어요.
+export const AI_PRESETS = [
+  { name: '제미나이', provider: 'gemini_api', color: '#4a8af4' },
+  { name: '클로드', provider: 'chat_connector', color: '#d97757' },
+  { name: '지피티', provider: 'openai_api', color: '#10a37f' },
 ];
 
 // AI 앱 바로가기 (칩을 누르면 "출근해"를 복사하고 이 주소를 열어요)
