@@ -1,0 +1,16 @@
+{
+  "name": "ai-team-room-claude-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AI 팀방에서 @클로드 를 부르면 이 컴퓨터의 Claude Code 로 답하는 연결 프로그램",
+  "scripts": {
+    "start": "node --env-file=.env claude-bridge.mjs"
+  },
+  "engines": {
+    "node": ">=20.6"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0"
+  }
+}

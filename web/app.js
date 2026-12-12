@@ -1,0 +1,1175 @@
+// AI 팀방 - 화면 프로그램
+import { TEMPLATES, PROVIDER_OPTIONS, APP_LINKS } from './templates.js';
+import { parseMentions, buildPrompt } from './room-logic.js';
+
+// ---------------------------------------------------------------------
+// 준비
+// ---------------------------------------------------------------------
+const CFG = window.APP_CONFIG || {};
+const configured = CFG.SUPABASE_URL && /^https:\/\/[a-z0-9-]+\.supabase\.co/.test(CFG.SUPABASE_URL) && CFG.SUPABASE_ANON_KEY && !CFG.SUPABASE_ANON_KEY.includes('여기에');
+const sb = configured ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY) : null;
+if (window.marked) window.marked.setOptions({ gfm: true, breaks: true });
+
+const $app = document.getElementById('app');
+const $modalRoot = document.getElementById('modal-root');
+
+const S = {
+  session: null,
+  rooms: [],
+  room: null,
+  ais: [],
+  members: [],
+  messages: [],
+  topics: [],
+  status: {},
+  heartbeatAt: null,
+  channel: null,
+  pendingImage: null,
+  imageUrls: new Map(),
+  navOpen: false,
+  installPrompt: null,
+};
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const h = (html) => {
+  const t = document.createElement('template');
+  t.innerHTML = html.trim();
+  return t.content.firstElementChild;
+};
+const isOwner = () => S.room && S.session && S.room.owner === S.session.user.id;
+const myName = () => S.members.find((m) => m.user_id === S.session?.user.id)?.display_name || '나';
+const aiNames = () => S.ais.map((a) => a.ai_name);
+const aiByName = (n) => S.ais.find((a) => a.ai_name === n);
+const tpl = () => TEMPLATES[S.room?.template] || TEMPLATES.free;
+
+function toast(text, ms = 2600) {
+  const el = document.getElementById('toast');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => (el.hidden = true), ms);
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  S.installPrompt = e;
+});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+// ---------------------------------------------------------------------
+// 시작
+// ---------------------------------------------------------------------
+async function boot() {
+  if (!configured) return renderNotConfigured();
+  const { data } = await sb.auth.getSession();
+  S.session = data.session;
+  sb.auth.onAuthStateChange((_e, session) => {
+    const was = S.session?.user?.id;
+    S.session = session;
+    if (!session) renderLogin();
+    else if (was !== session.user.id) afterLogin();
+  });
+  const joinCode = new URLSearchParams(location.search).get('join');
+  if (joinCode) return renderJoin(joinCode);
+  if (!S.session) return renderLogin();
+  afterLogin();
+}
+
+function renderNotConfigured() {
+  $app.innerHTML = `
+    <div class="center-card">
+      <h1>설정이 아직 안 됐어요</h1>
+      <p><b>web/config.js</b> 파일에 Supabase 주소와 공개용 키를 넣어 주세요.<br>안내서 '3단계'를 보면 돼요.</p>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------
+// 로그인
+// ---------------------------------------------------------------------
+function renderLogin() {
+  $app.innerHTML = `
+    <div class="center-card">
+      <h1>AI 팀방</h1>
+      <p>사람과 AI가 한 방에서 같이 일하는 곳이에요.</p>
+      <label class="field"><span>이메일</span><input id="email" type="email" autocomplete="email"></label>
+      <label class="field"><span>비밀번호 (6자 이상)</span><input id="pw" type="password" autocomplete="current-password"></label>
+      <div class="err" id="err"></div>
+      <button class="btn full" id="login">로그인</button>
+      <div style="height:8px"></div>
+      <button class="btn ghost full" id="signup">처음이에요 (가입)</button>
+    </div>`;
+  const val = () => ({ email: document.getElementById('email').value.trim(), password: document.getElementById('pw').value });
+  const err = (t) => (document.getElementById('err').textContent = t);
+  document.getElementById('login').onclick = async () => {
+    const { error } = await sb.auth.signInWithPassword(val());
+    if (error) err('로그인하지 못했어요: ' + error.message);
+  };
+  document.getElementById('signup').onclick = async () => {
+    const { data, error } = await sb.auth.signUp(val());
+    if (error) return err('가입하지 못했어요: ' + error.message);
+    if (!data.session) err('메일함에서 확인 링크를 누른 뒤 로그인해 주세요.');
+  };
+}
+
+function renderJoin(code) {
+  $app.innerHTML = `
+    <div class="center-card">
+      <h1>초대받은 방에 들어가요</h1>
+      <p>가입은 필요 없어요. 방에서 보일 이름만 적어 주세요.</p>
+      <label class="field"><span>내 이름</span><input id="nm" maxlength="20" placeholder="예: 김선생"></label>
+      <div class="err" id="err"></div>
+      <button class="btn full" id="go">들어가기</button>
+    </div>`;
+  document.getElementById('go').onclick = async () => {
+    const name = document.getElementById('nm').value.trim();
+    const err = (t) => (document.getElementById('err').textContent = t);
+    if (!name) return err('이름을 적어 주세요.');
+    if (!S.session) {
+      const { data, error } = await sb.auth.signInAnonymously();
+      if (error) return err('들어가지 못했어요: ' + error.message);
+      S.session = data.session;
+    }
+    const { data, error } = await sb.functions.invoke('join-room', { body: { invite_code: code, display_name: name } });
+    if (error || !data?.ok) return err(data?.error || (await readFnError(error)) || '들어가지 못했어요.');
+    history.replaceState(null, '', location.pathname);
+    localStorage.setItem('lastRoom', data.room_id);
+    afterLogin();
+  };
+}
+
+async function readFnError(error) {
+  try {
+    const body = await error?.context?.json?.();
+    return body?.error || error?.message;
+  } catch {
+    return error?.message;
+  }
+}
+
+async function afterLogin() {
+  renderShell();
+  await loadRooms();
+  const last = localStorage.getItem('lastRoom');
+  const pick = S.rooms.find((r) => r.id === last) || S.rooms[0];
+  if (pick) openRoom(pick.id);
+  else renderEmptyMain();
+  watchHeartbeat();
+}
+
+// ---------------------------------------------------------------------
+// 큰 틀
+// ---------------------------------------------------------------------
+function renderShell() {
+  $app.innerHTML = `
+    <div class="layout" id="layout">
+      <aside class="sidebar">
+        <header><span>AI 팀방</span><button class="btn small" id="new-room">+ 새 방</button></header>
+        <div class="room-list" id="room-list"></div>
+        <footer>
+          <button class="btn ghost small" id="connectors">🔑 AI 앱 연결 주소</button>
+          <button class="btn ghost small" id="install">📲 홈 화면·바탕화면에 추가</button>
+          <button class="btn ghost small" id="logout">로그아웃</button>
+          <div class="muted" id="whoami"></div>
+        </footer>
+      </aside>
+      <main class="main" id="main"></main>
+    </div>`;
+  document.getElementById('new-room').onclick = openNewRoomModal;
+  document.getElementById('logout').onclick = async () => {
+    await sb.auth.signOut();
+    location.reload();
+  };
+  document.getElementById('install').onclick = async () => {
+    if (S.installPrompt) {
+      S.installPrompt.prompt();
+      S.installPrompt = null;
+    } else {
+      toast('브라우저 메뉴(⋮)에서 "홈 화면에 추가" 또는 "앱 설치"를 눌러 주세요.', 4000);
+    }
+  };
+  const anon = S.session?.user?.is_anonymous;
+  document.getElementById('whoami').textContent = anon ? '초대받은 손님으로 들어와 있어요' : S.session?.user?.email || '';
+  if (anon) {
+    document.getElementById('new-room').hidden = true;
+    document.getElementById('connectors').hidden = true;
+  }
+  document.getElementById('connectors').onclick = openConnectorModal;
+  document.getElementById('layout').addEventListener('click', (e) => {
+    if (e.target.id === 'layout' && S.navOpen) toggleNav(false);
+  });
+}
+
+function toggleNav(open) {
+  S.navOpen = open ?? !S.navOpen;
+  document.getElementById('layout')?.classList.toggle('nav-open', S.navOpen);
+}
+
+async function loadRooms() {
+  const { data, error } = await sb.from('rooms').select('*').order('created_at');
+  if (error) return toast('방 목록을 못 불러왔어요: ' + error.message);
+  S.rooms = data || [];
+  renderRoomList();
+}
+
+function renderRoomList() {
+  const el = document.getElementById('room-list');
+  if (!el) return;
+  el.innerHTML = S.rooms.length
+    ? S.rooms
+        .map(
+          (r) => `<button class="room-item ${S.room?.id === r.id ? 'active' : ''}" data-id="${r.id}">
+            <div class="name">${esc(r.name)}</div><div class="kind">${esc(TEMPLATES[r.template]?.label || '')}</div></button>`,
+        )
+        .join('')
+    : '<div class="muted" style="padding:12px">아직 방이 없어요.</div>';
+  el.querySelectorAll('.room-item').forEach((b) => (b.onclick = () => openRoom(b.dataset.id)));
+}
+
+function renderEmptyMain() {
+  document.getElementById('main').innerHTML = `
+    <div class="topbar"><button class="icon-btn menu-btn" id="menu">☰</button><div class="title">AI 팀방</div></div>
+    <div class="empty">왼쪽 위 <b>+ 새 방</b>을 눌러 첫 방을 만들어 보세요.<br>블로그 작업방을 추천해요.</div>`;
+  document.getElementById('menu').onclick = () => toggleNav();
+}
+
+// ---------------------------------------------------------------------
+// 방 열기
+// ---------------------------------------------------------------------
+async function openRoom(id) {
+  toggleNav(false);
+  if (S.channel) sb.removeChannel(S.channel);
+  S.channel = null;
+  S.pendingImage = null;
+  localStorage.setItem('lastRoom', id);
+
+  const [room, ais, members, msgs, topics, status] = await Promise.all([
+    sb.from('rooms').select('*').eq('id', id).single(),
+    sb.from('room_ais').select('*').eq('room_id', id).order('sort_order'),
+    sb.from('room_members').select('*').eq('room_id', id),
+    sb.from('messages').select('*').eq('room_id', id).order('id', { ascending: false }).limit(150),
+    sb.from('topics').select('*').eq('room_id', id).order('id'),
+    sb.from('ai_status').select('*').eq('room_id', id),
+  ]);
+  if (room.error) return toast('방을 열지 못했어요: ' + room.error.message);
+  S.room = room.data;
+  S.ais = ais.data || [];
+  S.members = members.data || [];
+  S.messages = (msgs.data || []).reverse();
+  S.topics = topics.data || [];
+  S.status = Object.fromEntries((status.data || []).map((s) => [s.ai_name, s]));
+  renderRoomList();
+  renderRoom();
+  subscribeRoom(id);
+}
+
+function subscribeRoom(id) {
+  S.channel = sb
+    .channel('room-' + id)
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `room_id=eq.${id}` }, (p) => {
+      if (S.room?.id !== id || S.messages.some((m) => m.id === p.new.id)) return;
+      S.messages.push(p.new);
+      appendMessage(p.new);
+    })
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `room_id=eq.${id}` }, (p) => {
+      const m = S.messages.find((x) => x.id === p.new.id);
+      if (m) Object.assign(m, p.new);
+      renderAiStrip();
+    })
+    .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'messages' }, (p) => {
+      S.messages = S.messages.filter((m) => m.id !== p.old.id);
+      document.querySelector(`[data-msg="${p.old.id}"]`)?.remove();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'ai_status', filter: `room_id=eq.${id}` }, (p) => {
+      if (p.new?.ai_name) S.status[p.new.ai_name] = p.new;
+      renderAiStrip();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'topics', filter: `room_id=eq.${id}` }, async () => {
+      const { data } = await sb.from('topics').select('*').eq('room_id', id).order('id');
+      S.topics = data || [];
+      if (document.getElementById('topic-modal')) renderTopicModalBody();
+    })
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'rooms', filter: `id=eq.${id}` }, (p) => {
+      S.room = { ...S.room, ...p.new };
+      renderTopicPill();
+    })
+    .subscribe();
+}
+
+function watchHeartbeat() {
+  const load = async () => {
+    const { data } = await sb.from('bridge_heartbeat').select('seen_at').eq('id', 1).maybeSingle();
+    S.heartbeatAt = data?.seen_at ? new Date(data.seen_at) : null;
+    renderAiStrip();
+  };
+  load();
+  setInterval(load, 30000);
+}
+
+// ---------------------------------------------------------------------
+// 방 화면
+// ---------------------------------------------------------------------
+function renderRoom() {
+  const t = tpl();
+  const main = document.getElementById('main');
+  main.innerHTML = `
+    <div class="topbar">
+      <button class="icon-btn menu-btn" id="menu">☰</button>
+      <div class="title">${esc(S.room.name)}</div>
+      ${t.usesTopics ? '<button class="icon-btn" id="topics" title="주제 보관함">🗂️</button>' : ''}
+      <button class="icon-btn" id="settings" title="방 설정">⚙️</button>
+    </div>
+    <div class="ai-strip" id="ai-strip"></div>
+    <div id="topic-pill-wrap"></div>
+    <div class="messages" id="messages"></div>
+    <div class="composer">
+      <div class="steps" id="steps"></div>
+      <div class="mention-row" id="mentions"></div>
+      <div id="attach-preview"></div>
+      <div class="input-row">
+        <button class="icon-btn" id="attach" title="사진 올리기">📷</button>
+        <input type="file" id="file" accept="image/*" hidden>
+        <textarea id="input" rows="1" placeholder="메시지 입력 · @이름으로 AI 부르기" title="PC에서는 Enter 보내기, Shift+Enter 줄바꿈"></textarea>
+        <button class="btn send-btn" id="send">보내기</button>
+      </div>
+    </div>`;
+  document.getElementById('menu').onclick = () => toggleNav();
+  document.getElementById('settings').onclick = openSettingsModal;
+  if (t.usesTopics) document.getElementById('topics').onclick = openTopicModal;
+
+  renderAiStrip();
+  renderTopicPill();
+  renderSteps();
+  renderMentionButtons();
+  renderMessages();
+
+  const input = document.getElementById('input');
+  input.addEventListener('input', autoGrow);
+  input.addEventListener('keydown', (e) => {
+    const mobile = matchMedia('(max-width: 860px)').matches;
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !mobile) {
+      e.preventDefault();
+      send();
+    }
+  });
+  input.addEventListener('paste', (e) => {
+    const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
+    if (file) {
+      e.preventDefault();
+      setPendingImage(file);
+    }
+  });
+  document.getElementById('send').onclick = send;
+  document.getElementById('attach').onclick = () => document.getElementById('file').click();
+  document.getElementById('file').onchange = (e) => e.target.files[0] && setPendingImage(e.target.files[0]);
+}
+
+function autoGrow() {
+  const el = document.getElementById('input');
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, innerHeight * 0.4) + 'px';
+}
+
+function renderAiStrip() {
+  const el = document.getElementById('ai-strip');
+  if (!el || !S.room) return;
+  const bridgeOnline = S.heartbeatAt && Date.now() - S.heartbeatAt.getTime() < 90000;
+  el.innerHTML = S.ais
+    .map((a) => {
+      const st = S.status[a.ai_name];
+      const writing = st?.state === 'writing' && Date.now() - new Date(st.updated_at).getTime() < 20 * 60000;
+      let label = '대기';
+      let off = false;
+      if (a.provider === 'manual_gpt') label = '복사해서 묻기';
+      if (a.provider === 'chat_connector') {
+        const n = pendingCount(a.ai_name);
+        label = n ? `요청 ${n}건 · 앱에서 "단톡 봐"` : '앱에서 "단톡 봐"';
+      }
+      if (a.provider === 'claude_code_bridge' && !bridgeOnline) {
+        label = 'PC 연결 꺼짐';
+        off = true;
+      }
+      if (writing) label = '작성 중…';
+      const pend = a.provider === 'chat_connector' && pendingCount(a.ai_name) ? 'pending' : '';
+      return `<span class="ai-chip ${writing ? 'writing' : ''} ${off ? 'off' : ''} ${pend}" data-ai="${esc(a.ai_name)}" title="${esc(providerLabel(a.provider))}">
+        <span class="dot" style="background:${esc(a.color)}"></span>${esc(a.ai_name)} <span class="state">${label}</span></span>`;
+    })
+    .join('');
+  el.querySelectorAll('.ai-chip').forEach((chip) => {
+    const a = aiByName(chip.dataset.ai);
+    if (a?.provider === 'chat_connector') {
+      chip.style.cursor = 'pointer';
+      chip.onclick = () => openAiApp(a.ai_name);
+    }
+  });
+}
+
+function pendingCount(name) {
+  const limit = S.room?.ai_chain_limit ?? 6;
+  return S.messages.filter(
+    (m) => (m.mentions || []).includes(name) && !(m.handled_by || []).includes(name) && m.sender_name !== name && (m.chain_depth || 0) < limit,
+  ).length;
+}
+
+function appLinkFor(name) {
+  return APP_LINKS.find((l) => l.match.test(name)) || { label: 'AI 앱', url: '' };
+}
+
+// 칩을 누르면 "단톡 봐"를 복사하고 그 AI 앱을 열어요
+async function openAiApp(name) {
+  const link = appLinkFor(name);
+  try {
+    await navigator.clipboard.writeText('단톡 봐');
+  } catch {}
+  toast(`"단톡 봐"를 복사했어요. ${link.label}에 붙여넣어 보내 주세요.`, 4000);
+  if (link.url) window.open(link.url, '_blank', 'noopener');
+}
+
+function providerLabel(p) {
+  return PROVIDER_OPTIONS.find((o) => o.value === p)?.label || p;
+}
+
+function renderTopicPill() {
+  const wrap = document.getElementById('topic-pill-wrap');
+  if (!wrap) return;
+  if (!tpl().usesTopics) return (wrap.innerHTML = '');
+  wrap.innerHTML = `<div class="topic-pill"><span>📝 지금 주제: <b>${esc(S.room.current_topic || '(아직 안 정함)')}</b></span>
+    <button class="btn ghost small" id="pick-topic">주제 고르기</button></div>`;
+  document.getElementById('pick-topic').onclick = openTopicModal;
+}
+
+function renderSteps() {
+  const el = document.getElementById('steps');
+  // 방에 없는 AI를 부르는 버튼은 숨겨요 (예: 지피티가 없으면 GPT 검토 버튼 숨김)
+  const steps = (tpl().steps || []).filter((s) => {
+    const m = s.text.match(/^@(\S+)/);
+    return !m || m[1] === '모두' || !!aiByName(m[1]);
+  });
+  el.innerHTML = steps.map((s, i) => `<button class="step-btn ${s.optional ? 'optional' : ''}" data-i="${i}">${esc(s.label)}</button>`).join('');
+  el.querySelectorAll('.step-btn').forEach((b) => (b.onclick = () => useStep(steps[+b.dataset.i])));
+}
+
+function useStep(step) {
+  if (step.needsTopic && !S.room.current_topic) {
+    toast('먼저 주제를 골라 주세요.');
+    return openTopicModal();
+  }
+  const input = document.getElementById('input');
+  input.value = step.text.replaceAll('{topic}', S.room.current_topic || '');
+  autoGrow();
+  input.focus();
+  if (step.needsImage && !S.pendingImage) document.getElementById('file').click();
+}
+
+function renderMentionButtons() {
+  const el = document.getElementById('mentions');
+  const auto = S.ais.filter((a) => a.provider !== 'manual_gpt');
+  el.innerHTML =
+    S.ais.map((a) => `<button class="mention-btn" style="background:${esc(a.color)}" data-n="${esc(a.ai_name)}">@${esc(a.ai_name)}</button>`).join('') +
+    (auto.length > 1 ? '<button class="mention-btn all" data-n="모두">@모두</button>' : '');
+  el.querySelectorAll('.mention-btn').forEach((b) => (b.onclick = () => insertMention(b.dataset.n)));
+}
+
+function insertMention(name) {
+  const input = document.getElementById('input');
+  const tag = `@${name} `;
+  const pos = input.selectionStart ?? input.value.length;
+  input.value = input.value.slice(0, pos) + tag + input.value.slice(pos);
+  input.focus();
+  input.selectionStart = input.selectionEnd = pos + tag.length;
+  autoGrow();
+}
+
+// ---------------------------------------------------------------------
+// 메시지 그리기
+// ---------------------------------------------------------------------
+function renderMessages() {
+  const el = document.getElementById('messages');
+  el.innerHTML = '';
+  if (!S.messages.length) {
+    el.innerHTML = `<div class="empty">아직 대화가 없어요.<br>아래 작업 버튼을 누르거나 <b>@이름</b>으로 AI를 불러 보세요.</div>`;
+    return;
+  }
+  S.messages.forEach((m) => el.appendChild(messageEl(m)));
+  scrollDown(true);
+}
+
+function appendMessage(m) {
+  const el = document.getElementById('messages');
+  if (!el) return;
+  el.querySelector('.empty')?.remove();
+  const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 200;
+  el.appendChild(messageEl(m));
+  if (nearBottom || m.user_id === S.session.user.id) scrollDown();
+  renderAiStrip();
+}
+
+function scrollDown(instant) {
+  const el = document.getElementById('messages');
+  if (!el) return;
+  if (instant) el.style.scrollBehavior = 'auto';
+  el.scrollTop = el.scrollHeight;
+  if (instant) setTimeout(() => (el.style.scrollBehavior = ''), 50);
+}
+
+function messageEl(m) {
+  const mine = m.sender_type === 'human' && m.user_id === S.session.user.id;
+  const ai = m.sender_type === 'ai' ? aiByName(m.sender_name) : null;
+  const kind = m.sender_type === 'system' ? 'system' : m.sender_type === 'ai' ? 'ai' : 'human';
+  const time = new Date(m.created_at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const wrap = h(`<div class="msg ${kind} ${mine ? 'me' : ''}" data-msg="${m.id}"></div>`);
+  if (kind !== 'system' && !mine) {
+    const color = ai?.color || '#7c8a9a';
+    wrap.appendChild(
+      h(`<div class="who">${kind === 'ai' ? `<span class="tag" style="background:${esc(color)}">${esc(m.sender_name)}</span>` : esc(m.sender_name)}</div>`),
+    );
+  }
+  const bubble = h('<div class="bubble"></div>');
+  if (ai) bubble.style.setProperty('--ai-color', ai.color);
+  if (m.image_path) {
+    const img = h('<img class="attached" alt="첨부 사진">');
+    signedUrl(m.image_path).then((u) => u && (img.src = u));
+    img.onclick = () => img.src && window.open(img.src, '_blank');
+    bubble.appendChild(img);
+  }
+  if (kind === 'ai') {
+    const body = h('<div></div>');
+    body.innerHTML = window.DOMPurify.sanitize(window.marked.parse(m.content || ''));
+    enhanceCode(body);
+    body.querySelectorAll('a').forEach((a) => {
+      a.target = '_blank';
+      a.rel = 'noopener';
+    });
+    bubble.appendChild(body);
+  } else {
+    bubble.appendChild(document.createTextNode(m.content || ''));
+  }
+  wrap.appendChild(bubble);
+
+  if (kind !== 'system') {
+    const meta = h(`<div class="meta"><span>${time}</span></div>`);
+    const copyBtn = h('<button>복사</button>');
+    copyBtn.onclick = () => copyText(m.content);
+    meta.appendChild(copyBtn);
+    // 다른 AI가 ChatGPT(수동)를 불렀으면 '묻기' 버튼을 보여 줘요
+    for (const n of m.mentions || []) {
+      if (aiByName(n)?.provider === 'manual_gpt' && m.sender_type === 'ai') {
+        const ask = h(`<button>👉 ${esc(n)}에게 묻기</button>`);
+        ask.onclick = () => openGptModal(m, n);
+        meta.appendChild(ask);
+      }
+    }
+    if (kind === 'ai' && aiByName('지피티')?.provider === 'manual_gpt' && m.sender_name !== '지피티') {
+      const gptBtn = h('<button>GPT에게 검토</button>');
+      gptBtn.onclick = () => {
+        const input = document.getElementById('input');
+        input.value = `@지피티 위 ${m.sender_name}의 답(#${m.id})을 검토해 주세요. 틀리거나 빠진 부분이 있으면 번호를 매겨 짚어 주세요.`;
+        autoGrow();
+        input.focus();
+      };
+      meta.appendChild(gptBtn);
+    }
+    if (isOwner()) {
+      const del = h('<button>삭제</button>');
+      del.onclick = async () => {
+        if (!confirm('이 메시지를 지울까요?')) return;
+        const { error } = await sb.from('messages').delete().eq('id', m.id);
+        if (error) toast('지우지 못했어요: ' + error.message);
+        else {
+          S.messages = S.messages.filter((x) => x.id !== m.id);
+          wrap.remove();
+        }
+      };
+      meta.appendChild(del);
+    }
+    wrap.appendChild(meta);
+  }
+  return wrap;
+}
+
+// 코드 덩어리에 복사 버튼 붙이기. ```html 은 서식째 복사(네이버 붙여넣기용)
+function enhanceCode(root) {
+  root.querySelectorAll('pre > code').forEach((code) => {
+    const pre = code.parentElement;
+    const lang = ((code.className || '').match(/language-([\w-]+)/) || [])[1] || '';
+    const raw = code.textContent;
+    if (raw.length > 600) pre.classList.add('long');
+    const tools = h('<div class="code-tools"></div>');
+    const label = { title: '제목', html: '본문', tags: '태그' }[lang];
+    if (label) tools.appendChild(h(`<span class="label">${label}</span>`));
+    if (lang === 'html') {
+      const rich = h('<button class="btn small">네이버에 붙여넣기용 복사</button>');
+      rich.onclick = () => copyRich(raw);
+      const prev = h('<button class="btn ghost small">미리보기</button>');
+      let box = null;
+      prev.onclick = () => {
+        if (box) {
+          box.remove();
+          box = null;
+          return;
+        }
+        box = h('<div class="html-preview"></div>');
+        box.innerHTML = window.DOMPurify.sanitize(raw);
+        tools.after(box);
+      };
+      const plain = h('<button class="btn ghost small">코드로 복사</button>');
+      plain.onclick = () => copyText(raw);
+      tools.append(rich, prev, plain);
+    } else {
+      const b = h(`<button class="btn small">${label ? label + ' 복사' : '복사'}</button>`);
+      b.onclick = () => copyText(raw.trim());
+      tools.appendChild(b);
+    }
+    pre.after(tools);
+  });
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('복사했어요');
+  } catch {
+    fallbackCopy(text);
+  }
+}
+
+async function copyRich(html) {
+  const clean = window.DOMPurify.sanitize(html);
+  try {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = clean;
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        'text/html': new Blob([clean], { type: 'text/html' }),
+        'text/plain': new Blob([tmp.innerText], { type: 'text/plain' }),
+      }),
+    ]);
+    toast('서식째 복사했어요. 네이버 에디터 본문에 붙여넣으세요.');
+  } catch {
+    // 서식 복사가 안 되는 브라우저: 화면에 그려서 선택 복사
+    const box = document.createElement('div');
+    box.innerHTML = clean;
+    box.style.position = 'fixed';
+    box.style.left = '-9999px';
+    document.body.appendChild(box);
+    const range = document.createRange();
+    range.selectNodeContents(box);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.execCommand('copy');
+    sel.removeAllRanges();
+    box.remove();
+    toast('복사했어요');
+  }
+}
+
+function fallbackCopy(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand('copy');
+  ta.remove();
+  toast('복사했어요');
+}
+
+async function signedUrl(path) {
+  if (S.imageUrls.has(path)) return S.imageUrls.get(path);
+  const { data } = await sb.storage.from('room-images').createSignedUrl(path, 3600);
+  const u = data?.signedUrl || null;
+  if (u) S.imageUrls.set(path, u);
+  return u;
+}
+
+// ---------------------------------------------------------------------
+// 보내기
+// ---------------------------------------------------------------------
+function setPendingImage(file) {
+  S.pendingImage = file;
+  const url = URL.createObjectURL(file);
+  const el = document.getElementById('attach-preview');
+  el.innerHTML = `<div class="attach-preview"><img src="${url}" alt=""><span>사진 1장 첨부됨</span><button class="btn ghost small" id="unattach">빼기</button></div>`;
+  document.getElementById('unattach').onclick = () => {
+    S.pendingImage = null;
+    el.innerHTML = '';
+  };
+}
+
+async function shrinkImage(file, max = 1600) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * scale);
+  c.height = Math.round(bmp.height * scale);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85));
+}
+
+let sending = false;
+async function send() {
+  if (sending) return;
+  const input = document.getElementById('input');
+  const text = input.value.trim();
+  if (!text && !S.pendingImage) return;
+  sending = true;
+  document.getElementById('send').disabled = true;
+  try {
+    let image_path = null;
+    if (S.pendingImage) {
+      const blob = await shrinkImage(S.pendingImage);
+      image_path = `${S.room.id}/${crypto.randomUUID()}.jpg`;
+      const { error } = await sb.storage.from('room-images').upload(image_path, blob, { contentType: 'image/jpeg' });
+      if (error) throw new Error('사진을 올리지 못했어요: ' + error.message);
+    }
+    const mentions = parseMentions(text, aiNames());
+    const { data: msg, error } = await sb
+      .from('messages')
+      .insert({ room_id: S.room.id, sender_type: 'human', sender_name: myName(), content: text || '(사진)', mentions, image_path })
+      .select()
+      .single();
+    if (error) throw new Error('보내지 못했어요: ' + error.message);
+    input.value = '';
+    autoGrow();
+    S.pendingImage = null;
+    document.getElementById('attach-preview').innerHTML = '';
+    if (!S.messages.some((m) => m.id === msg.id)) {
+      S.messages.push(msg);
+      appendMessage(msg);
+    }
+    dispatchToAis(msg);
+  } catch (e) {
+    toast(e.message, 4000);
+  } finally {
+    sending = false;
+    document.getElementById('send').disabled = false;
+  }
+}
+
+// 부른 AI 깨우기: API AI 는 바로 부르고, Claude Code 연결 AI 는 연결 프로그램이 읽어 가요
+function dispatchToAis(msg) {
+  for (const name of msg.mentions || []) {
+    const ai = aiByName(name);
+    if (!ai) continue;
+    if (ai.provider === 'gemini_api' || ai.provider === 'claude_api') {
+      sb.functions.invoke('ai-reply', { body: { message_id: msg.id, ai_name: name } }).then(async ({ data, error }) => {
+        if (error) toast(`${name} 부르기 실패: ${(await readFnError(error)) || ''}`, 5000);
+        else if (data?.error) toast(`${name}: ${data.error}`, 5000);
+      });
+    } else if (ai.provider === 'manual_gpt') {
+      openGptModal(msg, name);
+    } else if (ai.provider === 'chat_connector') {
+      const link = appLinkFor(name);
+      toast(`${name}에게 요청했어요. ${link.label}에서 "단톡 봐"라고 말해 주세요. (위쪽 ${name} 칩을 누르면 바로 열려요)`, 5000);
+    } else if (ai.provider === 'claude_code_bridge') {
+      const online = S.heartbeatAt && Date.now() - S.heartbeatAt.getTime() < 90000;
+      if (!online) toast(`${name}는 PC의 연결 프로그램이 켜져야 답해요. 켜지면 바로 이어서 답해요.`, 5000);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------
+// ChatGPT 복사·붙여넣기 다리
+// ---------------------------------------------------------------------
+function openGptModal(trigger, name) {
+  const { system, user } = buildPrompt({
+    room: S.room,
+    ais: S.ais,
+    members: S.members.map((m) => m.display_name),
+    history: S.messages.filter((m) => m.id <= trigger.id),
+    topics: tpl().usesTopics ? S.topics : [],
+    trigger,
+    self: name,
+    searchAvailable: true,
+  });
+  const prompt = `${system}\n\n${user}`;
+  const m = modal(`
+    <h2>${esc(name)}에게 묻기</h2>
+    <p class="muted">ChatGPT 무료 버전은 방에 직접 못 들어와서, 복사해서 물어보고 답을 붙여넣는 방식이에요.</p>
+    <div class="actions" style="justify-content:flex-start;margin-top:0">
+      <button class="btn" id="gpt-copy">1. 질문 복사하고 ChatGPT 열기</button>
+    </div>
+    <details style="margin:8px 0"><summary class="muted">복사될 내용 보기</summary><textarea class="mono" readonly>${esc(prompt)}</textarea></details>
+    <label class="field"><span>2. ChatGPT 답을 여기에 붙여넣기</span><textarea id="gpt-answer" style="min-height:160px"></textarea></label>
+    <div class="actions">
+      <button class="btn ghost" data-close>나중에</button>
+      <button class="btn" id="gpt-post">3. 방에 올리기</button>
+    </div>`);
+  m.querySelector('#gpt-copy').onclick = async () => {
+    await copyText(prompt);
+    window.open('https://chatgpt.com/', '_blank', 'noopener');
+  };
+  m.querySelector('#gpt-post').onclick = async () => {
+    const answer = m.querySelector('#gpt-answer').value.trim();
+    if (!answer) return toast('답을 붙여넣어 주세요.');
+    const mentions = parseMentions(answer, aiNames(), name);
+    const { data: msg, error } = await sb
+      .from('messages')
+      .insert({ room_id: S.room.id, sender_type: 'ai', sender_name: name, content: answer, mentions })
+      .select()
+      .single();
+    if (error) return toast('올리지 못했어요: ' + error.message);
+    closeModal();
+    if (!S.messages.some((x) => x.id === msg.id)) {
+      S.messages.push(msg);
+      appendMessage(msg);
+    }
+    dispatchToAis(msg);
+  };
+}
+
+// ---------------------------------------------------------------------
+// 모달 공통
+// ---------------------------------------------------------------------
+function modal(inner, id = '') {
+  $modalRoot.innerHTML = `<div class="modal-back"><div class="modal" ${id ? `id="${id}"` : ''}>${inner}</div></div>`;
+  const back = $modalRoot.firstElementChild;
+  back.addEventListener('click', (e) => {
+    if (e.target === back || e.target.hasAttribute('data-close')) closeModal();
+  });
+  return back.firstElementChild;
+}
+function closeModal() {
+  $modalRoot.innerHTML = '';
+}
+
+// ---------------------------------------------------------------------
+// 새 방 만들기
+// ---------------------------------------------------------------------
+function openNewRoomModal() {
+  toggleNav(false);
+  const m = modal(`
+    <h2>새 방 만들기</h2>
+    <label class="field"><span>방 이름</span><input id="room-name" placeholder="예: 블로그 작업방"></label>
+    <div class="template-pick">
+      ${Object.entries(TEMPLATES)
+        .map(
+          ([k, t], i) => `<label><input type="radio" name="tpl" value="${k}" ${i === 0 ? 'checked' : ''}>
+            <div><b>${esc(t.label)}</b><div class="muted">${esc(t.desc)}</div></div></label>`,
+        )
+        .join('')}
+    </div>
+    <div class="note" id="tpl-note" hidden>도우미방의 Claude는 <b>Claude API 키</b>로 연결돼요. 구독 계정은 다른 사람이 쓰게 할 수 없어서예요. 학생 이름을 쓰려면 Gemini도 유료 키를 쓰거나 이니셜만 써 주세요.</div>
+    <div class="actions"><button class="btn ghost" data-close>취소</button><button class="btn" id="create">만들기</button></div>`);
+  const note = m.querySelector('#tpl-note');
+  m.querySelectorAll('input[name=tpl]').forEach((r) => (r.onchange = () => (note.hidden = r.value !== 'helper' || !r.checked)));
+  m.querySelector('#create').onclick = async () => {
+    const key = m.querySelector('input[name=tpl]:checked').value;
+    const t = TEMPLATES[key];
+    const name = m.querySelector('#room-name').value.trim() || t.label;
+    const { data: room, error } = await sb
+      .from('rooms')
+      .insert({ name, template: key, instructions: t.instructions })
+      .select()
+      .single();
+    if (error) return toast('방을 만들지 못했어요: ' + error.message);
+    const { error: e2 } = await sb.from('room_ais').insert(t.ais.map((a, i) => ({ ...a, room_id: room.id, sort_order: i })));
+    if (e2) toast('AI를 넣지 못했어요: ' + e2.message);
+    closeModal();
+    await loadRooms();
+    openRoom(room.id);
+  };
+}
+
+// ---------------------------------------------------------------------
+// 주제 보관함
+// ---------------------------------------------------------------------
+function openTopicModal() {
+  modal(
+    `<h2>주제 보관함</h2>
+    <label class="field"><span>주제 추가 (한 줄에 하나씩, 여러 줄 붙여넣기 가능)</span><textarea id="topic-add" placeholder="예:\n연말정산 미리보기 서비스\n청년미래적금 2차 신청"></textarea></label>
+    <div class="actions" style="margin-top:0"><button class="btn small" id="topic-save">추가</button></div>
+    <div id="topic-body"></div>
+    <div class="actions"><button class="btn ghost" data-close>닫기</button></div>`,
+    'topic-modal',
+  );
+  document.getElementById('topic-save').onclick = async () => {
+    const lines = document.getElementById('topic-add').value.split('\n').map((s) => s.trim()).filter(Boolean);
+    if (!lines.length) return;
+    const { error } = await sb.from('topics').insert(lines.map((title) => ({ room_id: S.room.id, title })));
+    if (error) return toast('추가하지 못했어요: ' + error.message);
+    document.getElementById('topic-add').value = '';
+    const { data } = await sb.from('topics').select('*').eq('room_id', S.room.id).order('id');
+    S.topics = data || [];
+    renderTopicModalBody();
+  };
+  renderTopicModalBody();
+}
+
+function renderTopicModalBody() {
+  const el = document.getElementById('topic-body');
+  if (!el) return;
+  const order = { doing: 0, todo: 1, hold: 2, done: 3 };
+  const list = [...S.topics].sort((a, b) => order[a.status] - order[b.status] || a.id - b.id);
+  const badge = { todo: '대기', doing: '작업 중', hold: '보류', done: '완료' };
+  el.innerHTML = list.length
+    ? `<h3>목록 (${list.length})</h3><div class="topic-list">${list
+        .map(
+          (t) => `<div class="topic-item ${t.status}" data-id="${t.id}">
+          <span class="badge">${badge[t.status]}</span><span class="t">${esc(t.title)}</span>
+          ${t.status !== 'done' ? '<button class="btn small" data-a="start">이걸로 시작</button>' : ''}
+          <select data-a="status" class="btn ghost small">
+            ${['todo', 'doing', 'hold', 'done'].map((s) => `<option value="${s}" ${s === t.status ? 'selected' : ''}>${badge[s]}</option>`).join('')}
+          </select>
+          <button class="btn ghost small" data-a="del">✕</button></div>`,
+        )
+        .join('')}</div>`
+    : '<p class="muted">아직 주제가 없어요.</p>';
+  el.querySelectorAll('.topic-item').forEach((row) => {
+    const id = +row.dataset.id;
+    const t = S.topics.find((x) => x.id === id);
+    row.querySelector('[data-a=start]')?.addEventListener('click', async () => {
+      await sb.rpc('set_current_topic', { rid: S.room.id, topic: t.title });
+      await sb.from('topics').update({ status: 'doing' }).eq('id', id);
+      S.room.current_topic = t.title;
+      renderTopicPill();
+      closeModal();
+      toast(`"${t.title}"로 시작해요. ② 자료수집 버튼을 눌러 보세요.`, 4000);
+    });
+    row.querySelector('[data-a=status]').onchange = async (e) => {
+      await sb.from('topics').update({ status: e.target.value }).eq('id', id);
+      t.status = e.target.value;
+      renderTopicModalBody();
+    };
+    row.querySelector('[data-a=del]').onclick = async () => {
+      await sb.from('topics').delete().eq('id', id);
+      S.topics = S.topics.filter((x) => x.id !== id);
+      renderTopicModalBody();
+    };
+  });
+}
+
+// ---------------------------------------------------------------------
+// 방 설정
+// ---------------------------------------------------------------------
+function openSettingsModal() {
+  const owner = isOwner();
+  const me = S.members.find((x) => x.user_id === S.session.user.id);
+  const others = S.members.filter((x) => x.user_id !== S.room.owner);
+  const hasBridge = S.ais.some((a) => a.provider === 'claude_code_bridge');
+  const connectorAis = S.ais.filter((a) => a.provider === 'chat_connector').map((a) => a.ai_name);
+  const inviteUrl = S.room.invite_code ? `${location.origin}${location.pathname}?join=${S.room.invite_code}` : '';
+
+  const m = modal(`
+    <h2>방 설정</h2>
+    <label class="field"><span>이 방에서 내 이름</span><input id="my-name" value="${esc(me?.display_name || '')}" maxlength="20"></label>
+    ${
+      owner
+        ? `
+    <label class="field"><span>방 이름</span><input id="s-name" value="${esc(S.room.name)}"></label>
+    <label class="field"><span>방 규칙 (모든 AI가 읽어요)</span><textarea id="s-rules" style="min-height:180px">${esc(S.room.instructions)}</textarea></label>
+    <label class="field"><span>사람 말 없이 AI끼리 이어서 말할 수 있는 횟수</span><input id="s-limit" type="number" min="1" max="20" value="${S.room.ai_chain_limit}"></label>
+
+    <h3>AI 멤버</h3>
+    <div id="ai-edit-list"></div>
+    <button class="btn ghost small" id="add-ai">+ AI 추가</button>
+
+    <h3>지인 초대</h3>
+    ${
+      hasBridge
+        ? `<div class="note">이 방에는 <b>내 컴퓨터 Claude Code(구독)</b>로 연결된 AI가 있어서 초대할 수 없어요. 구독 계정은 다른 사람이 쓰게 할 수 없어요. 지인과 쓰려면 '도우미방'을 새로 만들어 주세요.</div>`
+        : `${connectorAis.length ? `<div class="note">${esc(connectorAis.join(', '))}(AI 앱 연결)는 J님이 앱에서 "단톡 봐"라고 할 때만 답해요. 지인이 혼자 언제든 쓰게 하려면 연결 방식을 'Claude API 키'로 바꿔 주세요. 구독 계정을 지인이 직접 쓰게 하는 건 약관상 안 돼요.</div>` : ''}
+          <div class="row wrap">
+            <button class="btn small" id="make-invite">${inviteUrl ? '새 초대 링크로 바꾸기' : '초대 링크 만들기'}</button>
+            ${inviteUrl ? '<button class="btn ghost small" id="copy-invite">링크 복사</button><button class="btn danger small" id="stop-invite">초대 끄기</button>' : ''}
+          </div>
+          ${inviteUrl ? `<p class="muted" style="word-break:break-all">${esc(inviteUrl)}</p>` : ''}`
+    }
+    ${
+      others.length
+        ? `<h3>함께 있는 사람</h3>${others
+            .map((p) => `<div class="row" style="margin-bottom:6px"><span style="flex:1">${esc(p.display_name)}</span><button class="btn danger small" data-kick="${p.user_id}">내보내기</button></div>`)
+            .join('')}`
+        : ''
+    }
+    <div class="actions">
+      <button class="btn danger" id="del-room" style="margin-right:auto">방 삭제</button>
+      <button class="btn ghost" data-close>취소</button>
+      <button class="btn" id="save">저장</button>
+    </div>`
+        : `<div class="actions">
+      <button class="btn danger" id="leave" style="margin-right:auto">방 나가기</button>
+      <button class="btn ghost" data-close>취소</button>
+      <button class="btn" id="save-me">저장</button>
+    </div>`
+    }`);
+
+  const saveMyName = async () => {
+    const v = m.querySelector('#my-name').value.trim();
+    if (v && v !== me?.display_name) {
+      await sb.from('room_members').update({ display_name: v }).eq('room_id', S.room.id).eq('user_id', S.session.user.id);
+    }
+  };
+
+  if (!owner) {
+    m.querySelector('#save-me').onclick = async () => {
+      await saveMyName();
+      closeModal();
+      openRoom(S.room.id);
+    };
+    m.querySelector('#leave').onclick = async () => {
+      if (!confirm('이 방에서 나갈까요?')) return;
+      await sb.from('room_members').delete().eq('room_id', S.room.id).eq('user_id', S.session.user.id);
+      closeModal();
+      location.reload();
+    };
+    return;
+  }
+
+  const draft = S.ais.map((a) => ({ ...a, _orig: a.ai_name }));
+  const listEl = m.querySelector('#ai-edit-list');
+  const renderAis = () => {
+    listEl.innerHTML = draft
+      .map(
+        (a, i) => `<div class="ai-edit" data-i="${i}">
+        <div class="row"><input type="text" data-f="ai_name" value="${esc(a.ai_name)}" maxlength="12" style="padding:8px;border:1px solid var(--line);border-radius:8px">
+          <input type="color" data-f="color" value="${esc(a.color)}"><button class="btn danger small" data-rm>빼기</button></div>
+        <select data-f="provider">${PROVIDER_OPTIONS.map((o) => `<option value="${o.value}" ${o.value === a.provider ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
+        <textarea data-f="role_prompt" placeholder="이 AI의 역할">${esc(a.role_prompt)}</textarea>
+      </div>`,
+      )
+      .join('');
+    listEl.querySelectorAll('.ai-edit').forEach((row) => {
+      const a = draft[+row.dataset.i];
+      row.querySelectorAll('[data-f]').forEach((inp) => (inp.oninput = inp.onchange = () => (a[inp.dataset.f] = inp.value)));
+      row.querySelector('[data-rm]').onclick = () => {
+        draft.splice(+row.dataset.i, 1);
+        renderAis();
+      };
+    });
+  };
+  renderAis();
+  m.querySelector('#add-ai').onclick = () => {
+    draft.push({ ai_name: '새AI', provider: 'gemini_api', color: '#8a6bd1', role_prompt: '' });
+    renderAis();
+  };
+
+  m.querySelector('#make-invite')?.addEventListener('click', async () => {
+    const code = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
+    const { error } = await sb.from('rooms').update({ invite_code: code }).eq('id', S.room.id);
+    if (error) return toast('초대 링크를 만들지 못했어요: ' + error.message);
+    S.room.invite_code = code;
+    openSettingsModal();
+  });
+  m.querySelector('#copy-invite')?.addEventListener('click', () => copyText(inviteUrl));
+  m.querySelector('#stop-invite')?.addEventListener('click', async () => {
+    await sb.from('rooms').update({ invite_code: null }).eq('id', S.room.id);
+    S.room.invite_code = null;
+    openSettingsModal();
+  });
+  m.querySelectorAll('[data-kick]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      if (!confirm('이 사람을 방에서 내보낼까요?')) return;
+      await sb.from('room_members').delete().eq('room_id', S.room.id).eq('user_id', b.dataset.kick);
+      S.members = S.members.filter((x) => x.user_id !== b.dataset.kick);
+      openSettingsModal();
+    }),
+  );
+
+  m.querySelector('#del-room').onclick = async () => {
+    if (!confirm('방과 대화 기록이 모두 지워져요. 삭제할까요?')) return;
+    const { error } = await sb.from('rooms').delete().eq('id', S.room.id);
+    if (error) return toast('삭제하지 못했어요: ' + error.message);
+    closeModal();
+    localStorage.removeItem('lastRoom');
+    location.reload();
+  };
+
+  m.querySelector('#save').onclick = async () => {
+    const names = draft.map((a) => a.ai_name.trim());
+    if (names.some((n) => !n) || new Set(names).size !== names.length) return toast('AI 이름은 비어 있거나 겹치면 안 돼요.');
+    if (others.length && draft.some((a) => a.provider === 'claude_code_bridge')) {
+      return toast('다른 사람이 있는 방에서는 "내 컴퓨터 Claude Code(구독)" 연결을 쓸 수 없어요.', 5000);
+    }
+    await saveMyName();
+    const { error } = await sb
+      .from('rooms')
+      .update({
+        name: m.querySelector('#s-name').value.trim() || S.room.name,
+        instructions: m.querySelector('#s-rules').value,
+        ai_chain_limit: Math.max(1, Math.min(20, +m.querySelector('#s-limit').value || 6)),
+      })
+      .eq('id', S.room.id);
+    if (error) return toast('저장하지 못했어요: ' + error.message);
+    const del = await sb.from('room_ais').delete().eq('room_id', S.room.id);
+    if (del.error) return toast('AI 설정을 저장하지 못했어요: ' + del.error.message);
+    const ins = await sb.from('room_ais').insert(
+      draft.map((a, i) => ({ room_id: S.room.id, ai_name: a.ai_name.trim(), provider: a.provider, color: a.color, role_prompt: a.role_prompt, sort_order: i })),
+    );
+    if (ins.error) return toast('AI 설정을 저장하지 못했어요: ' + ins.error.message);
+    closeModal();
+    await loadRooms();
+    openRoom(S.room.id);
+    toast('저장했어요');
+  };
+}
+
+// ---------------------------------------------------------------------
+// AI 앱 연결 주소 (Claude 앱 등에 커넥터로 등록하는 주소)
+// ---------------------------------------------------------------------
+async function openConnectorModal() {
+  toggleNav(false);
+  const uid = S.session.user.id;
+  const own = S.rooms.filter((r) => r.owner === uid).map((r) => r.id);
+  let names = [];
+  if (own.length) {
+    const { data } = await sb.from('room_ais').select('ai_name, room_id').eq('provider', 'chat_connector');
+    names = [...new Set((data || []).filter((a) => own.includes(a.room_id)).map((a) => a.ai_name))];
+  }
+  const { data: tokens } = await sb.from('connector_tokens').select('*');
+  const byName = Object.fromEntries((tokens || []).map((t) => [t.ai_name, t]));
+  names = [...new Set([...names, ...Object.keys(byName)])];
+  const base = `${CFG.SUPABASE_URL.replace(/\/$/, '')}/functions/v1/room-mcp/`;
+
+  const rows = names.length
+    ? names
+        .map((n) => {
+          const t = byName[n];
+          const link = appLinkFor(n);
+          return `<div class="ai-edit" data-n="${esc(n)}">
+          <div class="row"><b style="flex:1">${esc(n)}</b><span class="muted">${esc(link.label)}에 등록</span></div>
+          ${
+            t
+              ? `<p class="muted" style="word-break:break-all;margin:8px 0">${esc(base + t.token)}</p>
+                 <div class="row wrap"><button class="btn small" data-a="copy">주소 복사</button>
+                 <button class="btn ghost small" data-a="renew">새 주소로 바꾸기</button>
+                 <button class="btn danger small" data-a="del">주소 없애기</button>
+                 <span class="muted">${t.last_used ? '마지막 사용: ' + new Date(t.last_used).toLocaleString('ko-KR') : '아직 연결 안 됨'}</span></div>`
+              : `<div class="row" style="margin-top:8px"><button class="btn small" data-a="make">주소 만들기</button></div>`
+          }</div>`;
+        })
+        .join('')
+    : '<p class="muted">\'AI 앱 연결\' 방식의 AI가 있는 방이 아직 없어요. 블로그 작업방을 만들면 클로드가 이 방식으로 들어가요.</p>';
+
+  const m = modal(`
+    <h2>AI 앱 연결 주소</h2>
+    <p class="muted">이 주소를 AI 앱에 '사용자 지정 커넥터'로 한 번 등록하면, 그 앱에서 <b>"단톡 봐"</b>라고 할 때마다 AI가 방을 읽고 직접 답을 올려요. AI 앱 구독으로 답해요.</p>
+    ${rows}
+    <div class="note">
+      <b>Claude 앱에 등록하는 법</b> (컴퓨터의 claude.ai에서 한 번만)<br>
+      설정 → 커넥터 → <b>사용자 지정 커넥터 추가</b> → 이름 "AI 팀방", 주소 붙여넣기 → 로그인 방식은 <b>로그인 없음</b> → 추가<br>
+      등록한 뒤에는 폰 Claude 앱에서도 "단톡 봐"가 돼요. 처음 쓸 때 도구 사용을 허락할지 물으면 '항상 허용'을 눌러 주세요.
+    </div>
+    <div class="note">이 주소는 비밀번호와 같아요. 주소를 아는 사람은 이 AI 이름으로 J님 방에 글을 쓸 수 있어요. 남에게 보내지 말고, 새어 나갔다 싶으면 '새 주소로 바꾸기'를 눌러 주세요.</div>
+    <div class="actions"><button class="btn ghost" data-close>닫기</button></div>`);
+
+  m.querySelectorAll('.ai-edit').forEach((row) => {
+    const n = row.dataset.n;
+    const make = async () => {
+      const token = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, '0')).join('');
+      await sb.from('connector_tokens').delete().eq('ai_name', n).eq('owner', uid);
+      const { error } = await sb.from('connector_tokens').insert({ token, ai_name: n });
+      if (error) return toast('주소를 만들지 못했어요: ' + error.message);
+      openConnectorModal();
+    };
+    row.querySelector('[data-a=make]')?.addEventListener('click', make);
+    row.querySelector('[data-a=renew]')?.addEventListener('click', () => confirm('지금 주소는 더 이상 못 써요. AI 앱에도 새 주소로 다시 등록해야 해요. 바꿀까요?') && make());
+    row.querySelector('[data-a=copy]')?.addEventListener('click', () => copyText(base + byName[n].token));
+    row.querySelector('[data-a=del]')?.addEventListener('click', async () => {
+      if (!confirm('이 주소를 없앨까요? AI 앱에서 더 이상 방에 들어오지 못해요.')) return;
+      await sb.from('connector_tokens').delete().eq('ai_name', n).eq('owner', uid);
+      openConnectorModal();
+    });
+  });
+}
+
+boot();

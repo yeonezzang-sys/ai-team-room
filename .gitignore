@@ -1,0 +1,8 @@
+# 비밀 키가 들어 있는 파일은 절대 올리지 않아요
+.env
+bridge/.env
+node_modules/
+bridge/node_modules/
+bridge/claude-workspace/
+supabase/.temp/
+.DS_Store
