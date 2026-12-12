@@ -145,7 +145,7 @@ export const PROVIDER_OPTIONS = [
   { value: 'gemini_api', label: 'Gemini API 키 (자동으로 바로 답함)' },
   { value: 'claude_api', label: 'Claude API 키 (자동으로 바로 답함, 쓴 만큼 요금)' },
   { value: 'openai_api', label: 'OpenAI API 키 (ChatGPT 자동 참여, 쓴 만큼 요금)' },
-  { value: 'claude_code_bridge', label: '내 컴퓨터 Claude Code (PC 연결 프로그램이 켜져 있을 때 자동 답함)' },
+  { value: 'claude_code_bridge', label: '내 컴퓨터 Claude Code (PC 켜져 있으면 자동 답함, 꺼져 있으면 앱에서 "단톡 봐")' },
   { value: 'manual_gpt', label: '복사·붙여넣기 (예전 방식, 추천 안 함)' },
 ];
 
