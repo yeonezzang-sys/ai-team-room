@@ -64,9 +64,12 @@ async function boot() {
   if (!configured) return renderNotConfigured();
   const { data } = await sb.auth.getSession();
   S.session = data.session;
-  sb.auth.onAuthStateChange((_e, session) => {
+  sb.auth.onAuthStateChange((event, session) => {
+    // 처음 열 때 오는 알림은 아래에서 직접 처리해요 (초대 화면을 로그인 화면으로 덮지 않게)
+    if (event === 'INITIAL_SESSION') return;
     const was = S.session?.user?.id;
     S.session = session;
+    if (S.joining) return; // 초대 링크로 들어가는 중에는 화면을 바꾸지 않아요
     if (!session) renderLogin();
     else if (was !== session.user.id) afterLogin();
   });
@@ -125,12 +128,17 @@ function renderJoin(code) {
     const name = document.getElementById('nm').value.trim();
     const err = (t) => (document.getElementById('err').textContent = t);
     if (!name) return err('이름을 적어 주세요.');
+    S.joining = true;
     if (!S.session) {
       const { data, error } = await sb.auth.signInAnonymously();
-      if (error) return err('들어가지 못했어요: ' + error.message);
+      if (error) {
+        S.joining = false;
+        return err('들어가지 못했어요: ' + error.message);
+      }
       S.session = data.session;
     }
     const { data, error } = await sb.functions.invoke('join-room', { body: { invite_code: code, display_name: name } });
+    S.joining = false;
     if (error || !data?.ok) return err(data?.error || (await readFnError(error)) || '들어가지 못했어요.');
     history.replaceState(null, '', location.pathname);
     localStorage.setItem('lastRoom', data.room_id);
