@@ -74,6 +74,7 @@ async function boot() {
     else if (was !== session.user.id) afterLogin();
   });
   const joinCode = new URLSearchParams(location.search).get('join');
+  if (joinCode && S.session) return rejoin(joinCode);
   if (joinCode) return renderJoin(joinCode);
   if (!S.session) return renderLogin();
   afterLogin();
@@ -149,6 +150,17 @@ function renderJoin(code) {
     localStorage.setItem('lastRoom', data.room_id);
     afterLogin();
   };
+}
+
+// 이미 로그인한 기기(지인이 다시 링크를 누름, 또는 J님)가 초대 링크를 열었을 때
+// 새 방이면 지금 계정으로 들어가고, 이미 쓴 링크면 들어와 있는 방으로 그냥 가요
+async function rejoin(code) {
+  const name = S.session.user?.user_metadata?.display_name || '';
+  const { data } = await sb.functions.invoke('join-room', { body: { invite_code: code, display_name: name } }).catch(() => ({}));
+  history.replaceState(null, '', location.pathname);
+  if (data?.ok) localStorage.setItem('lastRoom', data.room_id);
+  await afterLogin();
+  if (!data?.ok) toast('이미 사용한 초대 링크라서, 들어와 있는 방으로 왔어요.', 4000);
 }
 
 async function readFnError(error) {
@@ -485,6 +497,10 @@ function useStep(step) {
     return openTopicModal();
   }
   const input = document.getElementById('input');
+  const cur = input.value.trim();
+  // 직접 쓰던 글이 있으면 그냥 덮어쓰지 않고 물어봐요 (버튼 글을 그대로 둔 경우는 바로 바꿔요)
+  const untouched = !cur || (tpl().steps || []).some((x) => x.text.replaceAll('{topic}', S.room.current_topic || '').trim() === cur);
+  if (!untouched && !confirm('입력칸에 쓰던 글이 있어요. 지우고 이 버튼 글로 바꿀까요?')) return;
   input.value = step.text.replaceAll('{topic}', S.room.current_topic || '');
   autoGrow();
   input.focus();
