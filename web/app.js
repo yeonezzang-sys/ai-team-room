@@ -523,10 +523,27 @@ function renderTopicPill() {
   document.getElementById('pick-topic').onclick = openTopicModal;
 }
 
+// 버튼 글의 {solver} {checkers} {writer} 를 이 방의 실제 AI로 바꿔요 (역할 칸의 [풀이 담당] 등을 보고)
+function roleTeam() {
+  const has = (a, tag) => (a.role_prompt || '').includes(tag);
+  const solver = S.ais.filter((a) => has(a, '[풀이 담당]'));
+  const s1 = solver.length ? solver : S.ais.slice(0, 1);
+  const checkers = S.ais.filter((a) => has(a, '[검산 담당]'));
+  const c1 = checkers.length ? checkers : S.ais.filter((a) => !s1.includes(a));
+  const writer = S.ais.filter((a) => has(a, '[리포트 담당]'));
+  const at = (list) => list.map((a) => '@' + a.ai_name).join(' ');
+  return { solver: at(s1), checkers: at(c1), writer: at(writer.length ? writer : S.ais.slice(0, 1)) };
+}
+const fillTeam = (text) => {
+  const t = roleTeam();
+  return text.replaceAll('{solver}', t.solver).replaceAll('{checkers}', t.checkers).replaceAll('{writer}', t.writer).replace(/^\s+/, '');
+};
+
 function renderSteps() {
   const el = document.getElementById('steps');
   // 방에 없는 AI를 부르는 버튼은 숨겨요 (예: 지피티가 없으면 GPT 검토 버튼 숨김)
   const steps = (tpl().steps || []).filter((s) => {
+    if (s.needs === 'checkers' && !roleTeam().checkers) return false;
     const m = s.text.match(/^@(\S+)/);
     return !m || m[1] === '모두' || !!aiByName(m[1]);
   });
@@ -542,9 +559,12 @@ function useStep(step) {
   const input = document.getElementById('input');
   const cur = input.value.trim();
   // 직접 쓰던 글이 있으면 그냥 덮어쓰지 않고 물어봐요 (버튼 글을 그대로 둔 경우는 바로 바꿔요)
-  const untouched = !cur || (tpl().steps || []).some((x) => x.text.replaceAll('{topic}', S.room.current_topic || '').trim() === cur);
+  const fill = (x) => fillTeam(x.text.replaceAll('{topic}', S.room.current_topic || ''));
+  const untouched = !cur || (tpl().steps || []).some((x) => fill(x).trim() === cur);
   if (!untouched && !confirm('입력칸에 쓰던 글이 있어요. 지우고 이 버튼 글로 바꿀까요?')) return;
-  input.value = step.text.replaceAll('{topic}', S.room.current_topic || '');
+  input.value = fill(step);
+  // '풀이 맞춰보기'처럼 더 적을 게 없는 버튼은 바로 보내요
+  if (step.autoSend) return send();
   autoGrow();
   input.focus();
   if (step.needsImage && !S.pendingImage) document.getElementById('file').click();
@@ -840,8 +860,13 @@ let sending = false;
 async function send() {
   if (sending) return;
   const input = document.getElementById('input');
-  const text = input.value.trim();
+  let text = input.value.trim();
   if (!text && !S.pendingImage) return;
+  // 문제풀이방: 사진만 올리고 아무도 안 부르면 '문제 풀이'(1차)로 보내요
+  const firstStep = (tpl().steps || [])[0];
+  if (S.room.template === 'solve' && S.pendingImage && firstStep && !parseMentions(text, aiNames()).length) {
+    text = (fillTeam(firstStep.text) + (text ? '\n\n' + text : '')).trim();
+  }
   sending = true;
   document.getElementById('send').disabled = true;
   try {
@@ -972,6 +997,7 @@ function openNewRoomModal() {
     <label class="field"><span>방 이름</span><input id="room-name" placeholder="예: 블로그 작업방"></label>
     <div class="template-pick">
       ${Object.entries(TEMPLATES)
+        .filter(([, t]) => !t.hidden)
         .map(
           ([k, t], i) => `<label><input type="radio" name="tpl" value="${k}" ${i === 0 ? 'checked' : ''}>
             <div><b>${esc(t.label)}</b><div class="muted">${esc(t.desc)}</div></div></label>`,
@@ -983,15 +1009,27 @@ function openNewRoomModal() {
       <div class="row wrap">${AI_PRESETS.map((p, i) => `<button type="button" class="btn ghost small ai-toggle" data-i="${i}" style="--c:${p.color}">${esc(p.name)}</button>`).join('')}</div>
       <div class="note" id="agent-note" hidden>⚠️ 이 방에 올라온 글은 이 AI의 회사 서버로도 전달돼요. 개인적인 이야기가 오가는 방에는 넣지 마세요. 외부 에이전트 전용 방을 따로 만드는 걸 추천해요.</div>
     </div>
-    <div class="note" id="tpl-note" hidden>도우미방의 Claude는 <b>Claude API 키</b>로 연결돼요. 구독 계정은 다른 사람이 쓰게 할 수 없어서예요. 학생 이름을 쓰려면 Gemini도 유료 키를 쓰거나 이니셜만 써 주세요.</div>
+    <div class="note" id="tpl-note" hidden>📷 학습지 사진에 <b>학생 이름</b>이 보이면 잘라내고 올려 주세요. 피클·뮤즈 같은 외부 AI는 그 앱에서 <b>"출근해"</b>라고 해야(또는 정해 둔 간격마다) 답을 올려요. 제미나이는 바로 답해요.<br>풀이 담당은 피클(없으면 처음 고른 AI)이에요. 방 설정에서 역할을 바꿀 수 있어요.</div>
     <div class="actions"><button class="btn ghost" data-close>취소</button><button class="btn" id="create">만들기</button></div>`);
   const note = m.querySelector('#tpl-note');
   const pickBox = m.querySelector('#ai-pick');
   const picked = new Set();
+  const paintPicks = () => {
+    m.querySelectorAll('.ai-toggle').forEach((b) => b.classList.toggle('on', picked.has(+b.dataset.i)));
+    m.querySelector('#agent-note').hidden = ![...picked].some((j) => AI_PRESETS[j].provider === 'agent_link');
+  };
   const syncTpl = () => {
     const key = m.querySelector('input[name=tpl]:checked').value;
-    note.hidden = key !== 'helper';
-    pickBox.hidden = !TEMPLATES[key].pickAis;
+    const t = TEMPLATES[key];
+    note.hidden = key !== 'solve';
+    pickBox.hidden = !t.pickAis;
+    // 방 종류마다 기본으로 골라 둔 AI (다시 눌러 빼거나 더할 수 있어요)
+    picked.clear();
+    (t.defaultPick || []).forEach((n) => {
+      const i = AI_PRESETS.findIndex((p) => p.name === n);
+      if (i >= 0) picked.add(i);
+    });
+    paintPicks();
   };
   m.querySelectorAll('input[name=tpl]').forEach((r) => (r.onchange = syncTpl));
   syncTpl();
@@ -999,17 +1037,25 @@ function openNewRoomModal() {
     b.onclick = () => {
       const i = +b.dataset.i;
       picked.has(i) ? picked.delete(i) : picked.add(i);
-      b.classList.toggle('on', picked.has(i));
-      m.querySelector('#agent-note').hidden = ![...picked].some((j) => AI_PRESETS[j].provider === 'agent_link');
+      paintPicks();
     };
   });
   m.querySelector('#create').onclick = async () => {
     const key = m.querySelector('input[name=tpl]:checked').value;
     const t = TEMPLATES[key];
     const name = m.querySelector('#room-name').value.trim() || t.label;
-    const ais = t.pickAis
-      ? [...picked].sort((a, b) => a - b).map((j) => ({ ai_name: AI_PRESETS[j].name, provider: AI_PRESETS[j].provider, color: AI_PRESETS[j].color, role_prompt: '프로젝트 팀원이에요. 맡은 일을 하고, 다른 팀원의 결과를 점검해요.' }))
-      : t.ais;
+    let ais = t.ais;
+    if (t.pickAis) {
+      const chosen = [...picked].sort((a, b) => a - b).map((j) => AI_PRESETS[j]);
+      if (!chosen.length && t.defaultPick) return toast('함께할 AI를 하나 이상 골라 주세요.');
+      const roles = t.assignRoles ? t.assignRoles(chosen.map((p) => p.name)) : [];
+      ais = chosen.map((p, i) => ({
+        ai_name: p.name,
+        provider: p.provider,
+        color: p.color,
+        role_prompt: roles[i] || '프로젝트 팀원이에요. 맡은 일을 하고, 다른 팀원의 결과를 점검해요.',
+      }));
+    }
     const { data: room, error } = await sb
       .from('rooms')
       .insert({ name, template: key })
