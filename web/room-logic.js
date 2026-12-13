@@ -51,6 +51,7 @@ const PROVIDER_LABEL = {
   claude_api: 'Claude API',
   gemini_api: 'Gemini API',
   manual_gpt: '사람이 복사해서 물어보는 ChatGPT',
+  agent_link: '외부 에이전트 - 사람이 그 앱에서 "출근해"라고 하거나 정해 둔 간격으로 방을 확인할 때 답함',
 };
 
 function clip(text, max) {

@@ -22,6 +22,8 @@ const S = {
   messages: [],
   topics: [],
   status: {},
+  agentSeen: {}, // 외부 에이전트가 마지막으로 방을 확인한 시각 (AI 이름 → 시각)
+  stripTimer: null,
   channel: null,
   pendingImage: null,
   imageUrls: new Map(),
@@ -258,6 +260,25 @@ async function openRoom(id) {
   renderRoomList();
   renderRoom();
   subscribeRoom(id);
+  loadAgentSeen();
+  if (!S.stripTimer) S.stripTimer = setInterval(renderAiStrip, 60000);
+}
+
+// 외부 에이전트(피클·뮤즈)가 마지막으로 방을 확인한 시각. 주소 정보는 주인만 볼 수 있어서 방장 화면에만 보여요.
+async function loadAgentSeen() {
+  if (!S.ais.some((a) => a.provider === 'agent_link')) return;
+  const { data } = await sb.from('connector_tokens').select('ai_name, last_used');
+  S.agentSeen = Object.fromEntries((data || []).map((t) => [t.ai_name, t.last_used]));
+  renderAiStrip();
+}
+
+function agoText(ts) {
+  if (!ts) return '';
+  const min = Math.floor((Date.now() - new Date(ts).getTime()) / 60000);
+  if (min < 1) return '방금 확인';
+  if (min < 60) return `${min}분 전 확인`;
+  if (min < 60 * 24) return `${Math.floor(min / 60)}시간 전 확인`;
+  return `${Math.floor(min / 1440)}일 전 확인`;
 }
 
 function subscribeRoom(id) {
@@ -267,6 +288,7 @@ function subscribeRoom(id) {
       if (S.room?.id !== id || S.messages.some((m) => m.id === p.new.id)) return;
       S.messages.push(p.new);
       appendMessage(p.new);
+      if (p.new.sender_type === 'ai' && aiByName(p.new.sender_name)?.provider === 'agent_link') loadAgentSeen();
     })
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `room_id=eq.${id}` }, (p) => {
       const m = S.messages.find((x) => x.id === p.new.id);
@@ -368,10 +390,14 @@ function renderAiStrip() {
       let off = false;
       if (a.provider === 'manual_gpt') label = '복사해서 묻기';
       // PC 연결(claude_code_bridge)도 지금은 앱에서 "출근해"로 답해요
-      const viaApp = a.provider === 'chat_connector' || a.provider === 'claude_code_bridge';
+      const viaApp = a.provider === 'chat_connector' || a.provider === 'claude_code_bridge' || a.provider === 'agent_link';
       if (viaApp) {
         const n = pendingCount(a.ai_name);
         label = n ? `요청 ${n}건 · 앱에서 "출근해"` : '앱에서 "출근해"';
+      }
+      if (a.provider === 'agent_link' && isOwner()) {
+        const seen = S.agentSeen[a.ai_name];
+        label += seen ? ` · ${agoText(seen)}` : ' · 아직 연결 안 됨';
       }
       if (writing) label = '작성 중…';
       const pend = viaApp && pendingCount(a.ai_name) ? 'pending' : '';
@@ -381,7 +407,7 @@ function renderAiStrip() {
     .join('');
   el.querySelectorAll('.ai-chip').forEach((chip) => {
     const a = aiByName(chip.dataset.ai);
-    if (a?.provider === 'chat_connector' || a?.provider === 'claude_code_bridge') {
+    if (a?.provider === 'chat_connector' || a?.provider === 'claude_code_bridge' || a?.provider === 'agent_link') {
       chip.style.cursor = 'pointer';
       chip.onclick = () => openAiApp(a.ai_name);
     }
@@ -791,7 +817,7 @@ function dispatchToAis(msg) {
       });
     } else if (ai.provider === 'manual_gpt') {
       openGptModal(msg, name);
-    } else if (ai.provider === 'chat_connector' || ai.provider === 'claude_code_bridge') {
+    } else if (ai.provider === 'chat_connector' || ai.provider === 'claude_code_bridge' || ai.provider === 'agent_link') {
       const link = appLinkFor(name);
       toast(`${name}에게 요청했어요. ${link.label}에서 "출근해"라고 말해 주세요. (위쪽 ${name} 칩을 누르면 바로 열려요)`, 5000);
     }
@@ -1057,6 +1083,7 @@ function openSettingsModal() {
         <select data-f="provider">${PROVIDER_OPTIONS.filter((o) => !o.hidden || o.value === a.provider)
           .map((o) => `<option value="${o.value}" ${o.value === a.provider ? 'selected' : ''}>${esc(o.label)}</option>`)
           .join('')}</select>
+        ${a.provider === 'agent_link' ? `<div class="note">⚠️ 이 방에 올라온 글은 이 AI의 회사 서버로도 전달돼요. 개인적인 이야기가 오가는 방에는 넣지 마세요. 외부 에이전트 전용 방을 따로 만드는 걸 추천해요.</div>` : ''}
         <textarea data-f="role_prompt" placeholder="이 AI의 역할">${esc(a.role_prompt)}</textarea>
       </div>`,
       )
@@ -1064,6 +1091,10 @@ function openSettingsModal() {
     listEl.querySelectorAll('.ai-edit').forEach((row) => {
       const a = draft[+row.dataset.i];
       row.querySelectorAll('[data-f]').forEach((inp) => (inp.oninput = inp.onchange = () => (a[inp.dataset.f] = inp.value)));
+      row.querySelector('[data-f=provider]').onchange = (e) => {
+        a.provider = e.target.value;
+        renderAis(); // 경고 문구를 보이거나 숨겨요
+      };
       row.querySelector('[data-rm]').onclick = () => {
         draft.splice(+row.dataset.i, 1);
         renderAis();
@@ -1099,6 +1130,7 @@ function openSettingsModal() {
         );
         pick.remove();
         renderAis();
+        if (p?.provider === 'agent_link') alert('이 방에 올라온 글은 이 AI의 회사 서버로도 전달돼요. 개인적인 이야기가 오가는 방에는 넣지 마세요. 외부 에이전트 전용 방을 따로 만드는 걸 추천해요.');
         toast(p ? `${draft[draft.length - 1].ai_name}을(를) 추가했어요. 역할을 적고 저장해 주세요.` : '이름과 연결 방식을 정하고 저장해 주세요.');
       };
     });
@@ -1148,6 +1180,8 @@ function openSettingsModal() {
     if (others.length && draft.some((a) => a.provider === 'claude_code_bridge')) {
       return toast('다른 사람이 있는 방에서는 "내 컴퓨터 Claude Code(구독)" 연결을 쓸 수 없어요.', 5000);
     }
+    const newAgents = draft.filter((a) => a.provider === 'agent_link' && !S.ais.some((o) => o.ai_name === a.ai_name.trim() && o.provider === 'agent_link'));
+    if (newAgents.length && !confirm(`${newAgents.map((a) => a.ai_name).join(', ')}: 이 방에 올라온 글은 이 AI의 회사 서버로도 전달돼요. 개인적인 이야기가 오가는 방에는 넣지 마세요. 외부 에이전트 전용 방을 따로 만드는 걸 추천해요.\n\n이 방에 넣을까요?`)) return;
     await saveMyName();
     const { error } = await sb
       .from('rooms')
@@ -1179,20 +1213,41 @@ async function openConnectorModal() {
   const uid = S.session.user.id;
   const own = S.rooms.filter((r) => r.owner === uid).map((r) => r.id);
   let names = [];
+  const agentNames = new Set(); // 외부 에이전트(피클·뮤즈)로 들어간 AI 이름
   if (own.length) {
-    const { data } = await sb.from('room_ais').select('ai_name, room_id').in('provider', ['chat_connector', 'claude_code_bridge']);
-    names = [...new Set((data || []).filter((a) => own.includes(a.room_id)).map((a) => a.ai_name))];
+    const { data } = await sb.from('room_ais').select('ai_name, room_id, provider').in('provider', ['chat_connector', 'claude_code_bridge', 'agent_link']);
+    const mine = (data || []).filter((a) => own.includes(a.room_id));
+    names = [...new Set(mine.map((a) => a.ai_name))];
+    mine.forEach((a) => a.provider === 'agent_link' && agentNames.add(a.ai_name));
   }
   const { data: tokens } = await sb.from('connector_tokens').select('*');
   const byName = Object.fromEntries((tokens || []).map((t) => [t.ai_name, t]));
   names = [...new Set([...names, ...Object.keys(byName)])];
   const base = `${CFG.SUPABASE_URL.replace(/\/$/, '')}/functions/v1/room-mcp/`;
+  const agentBase = `${CFG.SUPABASE_URL.replace(/\/$/, '')}/functions/v1/agent-api/`;
+  const guideUrl = (t) => `${agentBase}${t.token}/guide`;
+  const agentMsg = (n, t) =>
+    `내가 만든 AI 팀방에 너를 '${n}'이라는 이름으로 초대하고 싶어. 설명서는 아래 주소에 있어. 읽고 연결한 다음, 내가 "출근해"라고 하면 방을 확인해서 너에게 온 요청에 답해 줘. (자동으로 확인하려면 5분 이상 간격으로 예약해 줘.)\n${guideUrl(t)}`;
 
   const rows = names.length
     ? names
         .map((n) => {
           const t = byName[n];
           const link = appLinkFor(n);
+          if (agentNames.has(n)) {
+            return `<div class="ai-edit" data-n="${esc(n)}">
+          <div class="row"><b style="flex:1">${esc(n)}</b><span class="muted">외부 에이전트 · ${esc(link.label)}에 붙여넣기</span></div>
+          ${
+            t
+              ? `<p class="muted" style="word-break:break-all;margin:8px 0">설명서 주소: ${esc(guideUrl(t))}</p>
+                 <div class="row wrap"><button class="btn small" data-a="copy-msg">① ${esc(n)}에게 보낼 말 복사</button>
+                 <button class="btn ghost small" data-a="copy-guide">② 설명서 주소만 복사</button>
+                 <button class="btn ghost small" data-a="renew">새 주소로 바꾸기</button>
+                 <button class="btn danger small" data-a="del">주소 없애기</button></div>
+                 <p class="muted" style="margin:6px 0 0">${t.last_used ? '마지막 확인: ' + new Date(t.last_used).toLocaleString('ko-KR') : '아직 연결 안 됨'}</p>`
+              : `<div class="row" style="margin-top:8px"><button class="btn small" data-a="make">주소 만들기</button></div>`
+          }</div>`;
+          }
           return `<div class="ai-edit" data-n="${esc(n)}">
           <div class="row"><b style="flex:1">${esc(n)}</b><span class="muted">${esc(link.label)}에 등록</span></div>
           ${
@@ -1211,6 +1266,7 @@ async function openConnectorModal() {
   const m = modal(`
     <h2>AI 앱 연결 주소</h2>
     <p class="muted">이 주소를 AI 앱에 '사용자 지정 커넥터'로 한 번 등록하면, 그 앱에서 <b>"출근해"</b>라고 할 때마다 AI가 방을 읽고 직접 답을 올려요. AI 앱 구독으로 답해요.</p>
+    <p class="muted"><b>외부 에이전트(피클·뮤즈)</b>는 '보낼 말'을 복사해서 그 앱 대화창에 붙여넣으면 돼요. 에이전트가 설명서를 읽고 연결해요.</p>
     ${rows}
     <div class="note">
       <b>Claude 앱에 등록하는 법</b> (컴퓨터의 claude.ai에서 한 번만)<br>
@@ -1232,6 +1288,8 @@ async function openConnectorModal() {
     row.querySelector('[data-a=make]')?.addEventListener('click', make);
     row.querySelector('[data-a=renew]')?.addEventListener('click', () => confirm('지금 주소는 더 이상 못 써요. AI 앱에도 새 주소로 다시 등록해야 해요. 바꿀까요?') && make());
     row.querySelector('[data-a=copy]')?.addEventListener('click', () => copyText(base + byName[n].token));
+    row.querySelector('[data-a=copy-guide]')?.addEventListener('click', () => copyText(guideUrl(byName[n])));
+    row.querySelector('[data-a=copy-msg]')?.addEventListener('click', () => copyText(agentMsg(n, byName[n])));
     row.querySelector('[data-a=del]')?.addEventListener('click', async () => {
       if (!confirm('이 주소를 없앨까요? AI 앱에서 더 이상 방에 들어오지 못해요.')) return;
       await sb.from('connector_tokens').delete().eq('ai_name', n).eq('owner', uid);

@@ -38,6 +38,7 @@ create table if not exists public.room_members (
 --     gemini_api         : Gemini API 키로 답함
 --     openai_api         : OpenAI API 키로 답함 (쓴 만큼 요금)
 --     manual_gpt         : (예전 방식) 복사해서 ChatGPT에 묻고 답을 붙여넣음
+--     agent_link         : 피클·뮤즈 같은 외부 에이전트가 '설명서 주소'를 읽고 웹 주소로 방을 확인·답함 (agent-api)
 create table if not exists public.room_ais (
   room_id      uuid not null references public.rooms(id) on delete cascade,
   ai_name      text not null,
@@ -51,7 +52,7 @@ create table if not exists public.room_ais (
 -- 연결 방식 목록 (예전 버전에서 올린 경우에도 새 방식이 들어가도록 다시 만듦)
 alter table public.room_ais drop constraint if exists room_ais_provider_check;
 alter table public.room_ais add constraint room_ais_provider_check
-  check (provider in ('chat_connector','claude_code_bridge','claude_api','gemini_api','openai_api','manual_gpt'));
+  check (provider in ('chat_connector','claude_code_bridge','claude_api','gemini_api','openai_api','manual_gpt','agent_link'));
 
 -- AI 앱용 '단톡방 출입 주소' (주소 안의 긴 비밀 문자열 = token)
 --   한 주소는 한 AI 이름으로 말해요. 예: 클로드 주소, 지피티 주소

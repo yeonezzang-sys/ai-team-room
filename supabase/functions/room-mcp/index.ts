@@ -11,8 +11,9 @@
 // =====================================================================
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { buildPrompt, isOffDuty } from '../_shared/room-logic.js';
-import { loadContext, postReply, afterReply, pendingFor, recentImages, geminiImageMaker, setStatus, latestStopId } from '../_shared/room-server.js';
+import { isOffDuty } from '../_shared/room-logic.js';
+import { pendingFor, recentImages, geminiImageMaker } from '../_shared/room-server.js';
+import { identifyToken, roomsFor, pickRoom as pickRoomShared, latestMessageId as latestIdShared, collectRequests, replyAs } from '../_shared/room-agent.js';
 
 const makeImage = geminiImageMaker(Deno.env.get('GEMINI_API_KEY'), Deno.env.get('GEMINI_IMAGE_MODEL'));
 
@@ -33,39 +34,15 @@ async function identify(req: Request): Promise<Identity | null> {
   const parts = url.pathname.split('/').filter(Boolean);
   const idx = parts.indexOf('room-mcp');
   const token = (idx >= 0 ? parts[idx + 1] : parts[parts.length - 1]) || url.searchParams.get('key') || '';
-  if (!token || token.length < 32 || token === 'room-mcp') return null;
-  const { data } = await db.from('connector_tokens').select('owner, ai_name, token').eq('token', token).maybeSingle();
-  if (!data) return null;
-  db.from('connector_tokens').update({ last_used: new Date().toISOString() }).eq('token', token).then(() => {});
-  return data as Identity;
+  if (token === 'room-mcp') return null;
+  return (await identifyToken(db, token)) as Identity | null;
 }
 
 // 이 AI가 들어갈 수 있는 방: 주소 주인이 멤버이고, 그 방에 이 이름의 '앱 연결' 또는 'PC 연결' AI가 있는 방
-// (PC 연결 방도 받는 이유: PC가 꺼져 있을 때 앱에서 "단톡 봐"로 대신 답할 수 있게)
-async function myRooms(me: Identity): Promise<Room[]> {
-  const { data: ais } = await db
-    .from('room_ais')
-    .select('room_id')
-    .eq('ai_name', me.ai_name)
-    .in('provider', ['chat_connector', 'claude_code_bridge']);
-  const ids = (ais || []).map((a: { room_id: string }) => a.room_id);
-  if (!ids.length) return [];
-  const { data: mem } = await db.from('room_members').select('room_id').eq('user_id', me.owner);
-  const allowed = new Set((mem || []).map((m: { room_id: string }) => m.room_id));
-  const okIds = ids.filter((id: string) => allowed.has(id));
-  const rooms: Room[] = [];
-  for (const id of okIds) {
-    const { data } = await db.from('rooms').select('*').eq('id', id).maybeSingle();
-    if (data) rooms.push(data as Room);
-  }
-  return rooms;
-}
-
-function pickRoom(rooms: Room[], key?: string) {
-  if (!key) return null;
-  const k = String(key).trim();
-  return rooms.find((r) => r.id === k) || rooms.find((r) => r.name === k) || rooms.find((r) => r.name.includes(k)) || null;
-}
+// (PC 연결 방도 받는 이유: PC가 꺼져 있을 때 앱에서 "출근해"로 대신 답할 수 있게)
+const myRooms = (me: Identity): Promise<Room[]> => roomsFor(db, me, ['chat_connector', 'claude_code_bridge']);
+const pickRoom = (rooms: Room[], key?: string): Room | null => pickRoomShared(rooms, key);
+const latestMessageId = (roomIds: string[]) => latestIdShared(db, roomIds);
 
 // ---------- 도구 ----------
 
@@ -180,17 +157,8 @@ async function checkRoom(me: Identity, args: { room?: string }): Promise<{ text:
   const list = target ? [target] : rooms;
 
   const out: string[] = [];
-  const idle: string[] = [];
-  for (const room of list) {
-    const pending = await pendingFor(db, room.id, me.ai_name, room.ai_chain_limit);
-    if (!pending.length) {
-      idle.push(room.name);
-      continue;
-    }
-    const latest = pending[pending.length - 1];
-    // '작성 중' 표시: 화면에 보이고, PC 연결 프로그램이 같은 요청에 겹쳐 답하지 않게 해요
-    await setStatus(db, room.id, me.ai_name, 'writing');
-    const ctx = await loadContext(db, latest.id);
+  const { items, idle } = await collectRequests(db, me, list, { searchAvailable: true, canMakeImage: !!makeImage });
+  for (const { room, latest, pending, ctx, system, user } of items) {
     // 최근 사진 3장까지 함께 보내요 (비교·고르기용)
     const shown: number[] = [];
     if (images.length < 3) {
@@ -199,7 +167,6 @@ async function checkRoom(me: Identity, args: { room?: string }): Promise<{ text:
         shown.push(im.id);
       }
     }
-    const { system, user } = buildPrompt({ ...ctx, trigger: latest, self: me.ai_name, searchAvailable: true, canMakeImage: !!makeImage });
     out.push(
       [
         `=== 방: ${room.name} ===`,
@@ -246,49 +213,16 @@ async function postReplyTool(me: Identity, args: { room_id?: string; reply_to?: 
   const rooms = await myRooms(me);
   const room = pickRoom(rooms, args.room_id);
   if (!room) throw new Error('room_id 가 올바르지 않거나 이 방에 들어갈 수 없어요. check_room 을 먼저 불러 주세요.');
-  const content = String(args.content || '').trim();
-  if (!content) throw new Error('content 가 비어 있어요');
-
-  const pending = await pendingFor(db, room.id, me.ai_name, 1e9);
-  let found: Record<string, unknown> | null = null;
-  if (args.reply_to) {
-    const { data } = await db.from('messages').select('*').eq('id', args.reply_to).eq('room_id', room.id).maybeSingle();
-    found = data;
-  }
-  if (!found) found = pending[pending.length - 1] || null;
-  if (!found) {
-    const { data } = await db.from('messages').select('*').eq('room_id', room.id).order('id', { ascending: false }).limit(1);
-    found = (data || [])[0] || null;
-  }
-  const trigger: Record<string, unknown> = found || { id: 0, chain_depth: 0 };
-
-  // 이 요청 뒤에 사람이 "멈춰/퇴근"이라고 했으면 올리지 않아요
-  const stopId = await latestStopId(db, room.id);
-  if (stopId > ((trigger.id as number) || 0)) {
-    await setStatus(db, room.id, me.ai_name, 'idle');
-    const { data: stopMsg } = await db.from('messages').select('content, mentions').eq('id', stopId).single();
-    const off = isOffDuty(stopMsg?.content);
-    const calledMe = (stopMsg?.mentions || []).includes(me.ai_name);
+  const r = await replyAs(db, me, room, { reply_to: args.reply_to, content: args.content, makeImage, callApiAi });
+  if (r.status === 'duplicate') return `#${r.triggerId} 에는 이미 답을 올렸어요. 같은 요청에 두 번 답하지 마세요. wait_for_reply 로 대기하세요.`;
+  if (r.status === 'stopped') {
     return (
-      `이 답은 올리지 않았어요. 사람이 #${stopId}에서 "${String(stopMsg?.content || '').slice(0, 40)}"라고 했어요. 하던 작업은 여기서 멈추세요. ` +
-      (calledMe
-        ? `대신 post_reply 를 reply_to ${stopId} 로 불러 ${off ? '짧은 퇴근 인사 한두 문장' : '"멈출게요" 정도의 한 문장'}만 올리세요. `
-        : '') +
-      (off ? '그다음 대화를 마치고 사용자에게 퇴근한다고 짧게 알려 주세요.' : '그다음 wait_for_reply 로 대기하세요.')
+      `이 답은 올리지 않았어요. 사람이 #${r.stopId}에서 "${r.stopText}"라고 했어요. 하던 작업은 여기서 멈추세요. ` +
+      (r.calledMe ? `대신 post_reply 를 reply_to ${r.stopId} 로 불러 ${r.off ? '짧은 퇴근 인사 한두 문장' : '"멈출게요" 정도의 한 문장'}만 올리세요. ` : '') +
+      (r.off ? '그다음 대화를 마치고 사용자에게 퇴근한다고 짧게 알려 주세요.' : '그다음 wait_for_reply 로 대기하세요.')
     );
   }
-
-  const ctx = await loadContext(db, (trigger.id as number) || (pending[0]?.id ?? 0)).catch(() => null);
-  const ais = ctx?.ais || (await db.from('room_ais').select('*').eq('room_id', room.id)).data || [];
-  const reply = await postReply(db, { room, ais, trigger, self: me.ai_name, text: content, makeImage });
-
-  // 이 답으로 처리한 요청들 표시 (reply_to 까지)
-  const upto = (trigger.id as number) || Infinity;
-  for (const p of pending) if (p.id <= upto) await db.rpc('mark_handled', { msg_id: p.id, ai: me.ai_name });
-  await setStatus(db, room.id, me.ai_name, 'idle');
-
-  const freshRoom = (await db.from('rooms').select('*').eq('id', room.id).single()).data || room;
-  await afterReply(db, { room: freshRoom, ais, reply, callApiAi, triggerId: (trigger.id as number) || 0 });
+  const reply = r.reply;
   const called = (reply.mentions || []).length ? ` 답에서 부른 AI: ${reply.mentions.join(', ')}.` : '';
   return `'${room.name}' 방에 #${reply.id} 로 올렸어요.${called} 끝내지 말고 wait_for_reply 로 계속 방을 지키세요 (after_id 는 처음 받은 대기 기준 번호 그대로).`;
 }
@@ -361,11 +295,6 @@ async function postImage(me: Identity, args: { room_id?: string; upload_id?: str
   return `'${room.name}' 방에 사진 #${msg.id} 로 올렸어요 (${Math.round(bytes.length / 1024)}KB). 사진을 다 올렸으면 post_reply 로 설명 답을 올리고, 답 안에서 "사진 #${msg.id}"로 가리키세요.`;
 }
 
-async function latestMessageId(roomIds: string[]) {
-  if (!roomIds.length) return 0;
-  const { data } = await db.from('messages').select('id').in('room_id', roomIds).order('id', { ascending: false }).limit(1);
-  return (data || [])[0]?.id || 0;
-}
 
 const POLL_MS = 5000; // 5초마다 확인
 const IDLE_LIMIT_MS = 30 * 60000; // 30분 동안 방에 아무 글도 없으면 사용량 보호를 위해 대기를 끝냄

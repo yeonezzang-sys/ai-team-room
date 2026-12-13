@@ -146,6 +146,7 @@ export const PROVIDER_OPTIONS = [
   { value: 'claude_api', label: 'Claude API 키 (자동으로 바로 답함, 쓴 만큼 요금)' },
   { value: 'openai_api', label: 'OpenAI API 키 (ChatGPT 자동 참여, 쓴 만큼 요금)' },
   { value: 'claude_code_bridge', label: '내 컴퓨터 Claude Code (PC 연결 프로그램, 지금은 안 씀)', hidden: true },
+  { value: 'agent_link', label: '외부 에이전트 (피클·뮤즈 등, 그 앱에서 "출근해"라고 하면 답함)' },
   { value: 'manual_gpt', label: '복사·붙여넣기 (예전 방식, 추천 안 함)' },
 ];
 
@@ -154,6 +155,8 @@ export const AI_PRESETS = [
   { name: '제미나이', provider: 'gemini_api', color: '#4a8af4' },
   { name: '클로드', provider: 'chat_connector', color: '#d97757' },
   { name: '지피티', provider: 'openai_api', color: '#10a37f' },
+  { name: '피클', provider: 'agent_link', color: '#6fae3f' },
+  { name: '뮤즈', provider: 'agent_link', color: '#0866ff' },
 ];
 
 // AI 앱 바로가기 (칩을 누르면 "출근해"를 복사하고 이 주소를 열어요)
@@ -161,4 +164,6 @@ export const APP_LINKS = [
   { match: /클로드|claude/i, label: 'Claude 앱', url: 'https://claude.ai/new' },
   { match: /제미나이|gemini/i, label: 'Gemini 앱', url: 'https://gemini.google.com/app' },
   { match: /지피티|gpt|챗지피티/i, label: 'ChatGPT', url: 'https://chatgpt.com/' },
+  { match: /피클|pickle/i, label: '피클 앱', url: '' },
+  { match: /뮤즈|muse/i, label: '뮤즈 앱', url: '' },
 ];
