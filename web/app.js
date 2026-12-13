@@ -193,7 +193,7 @@ function renderShell() {
     document.getElementById('new-room').hidden = true;
     document.getElementById('connectors').hidden = true;
   }
-  document.getElementById('connectors').onclick = openConnectorModal;
+  document.getElementById('connectors').onclick = () => openConnectorModal();
   document.getElementById('layout').addEventListener('click', (e) => {
     if (e.target.id === 'layout' && S.navOpen) toggleNav(false);
   });
@@ -905,21 +905,45 @@ function openNewRoomModal() {
         )
         .join('')}
     </div>
+    <div id="ai-pick" hidden>
+      <p class="muted" style="margin:12px 0 6px">함께할 AI를 눌러 고르세요. (다시 누르면 선택 취소)</p>
+      <div class="row wrap">${AI_PRESETS.map((p, i) => `<button type="button" class="btn ghost small ai-toggle" data-i="${i}" style="--c:${p.color}">${esc(p.name)}</button>`).join('')}</div>
+      <div class="note" id="agent-note" hidden>⚠️ 이 방에 올라온 글은 이 AI의 회사 서버로도 전달돼요. 개인적인 이야기가 오가는 방에는 넣지 마세요. 외부 에이전트 전용 방을 따로 만드는 걸 추천해요.</div>
+    </div>
     <div class="note" id="tpl-note" hidden>도우미방의 Claude는 <b>Claude API 키</b>로 연결돼요. 구독 계정은 다른 사람이 쓰게 할 수 없어서예요. 학생 이름을 쓰려면 Gemini도 유료 키를 쓰거나 이니셜만 써 주세요.</div>
     <div class="actions"><button class="btn ghost" data-close>취소</button><button class="btn" id="create">만들기</button></div>`);
   const note = m.querySelector('#tpl-note');
-  m.querySelectorAll('input[name=tpl]').forEach((r) => (r.onchange = () => (note.hidden = r.value !== 'helper' || !r.checked)));
+  const pickBox = m.querySelector('#ai-pick');
+  const picked = new Set();
+  const syncTpl = () => {
+    const key = m.querySelector('input[name=tpl]:checked').value;
+    note.hidden = key !== 'helper';
+    pickBox.hidden = !TEMPLATES[key].pickAis;
+  };
+  m.querySelectorAll('input[name=tpl]').forEach((r) => (r.onchange = syncTpl));
+  syncTpl();
+  m.querySelectorAll('.ai-toggle').forEach((b) => {
+    b.onclick = () => {
+      const i = +b.dataset.i;
+      picked.has(i) ? picked.delete(i) : picked.add(i);
+      b.classList.toggle('on', picked.has(i));
+      m.querySelector('#agent-note').hidden = ![...picked].some((j) => AI_PRESETS[j].provider === 'agent_link');
+    };
+  });
   m.querySelector('#create').onclick = async () => {
     const key = m.querySelector('input[name=tpl]:checked').value;
     const t = TEMPLATES[key];
     const name = m.querySelector('#room-name').value.trim() || t.label;
+    const ais = t.pickAis
+      ? [...picked].sort((a, b) => a - b).map((j) => ({ ai_name: AI_PRESETS[j].name, provider: AI_PRESETS[j].provider, color: AI_PRESETS[j].color, role_prompt: '프로젝트 팀원이에요. 맡은 일을 하고, 다른 팀원의 결과를 점검해요.' }))
+      : t.ais;
     const { data: room, error } = await sb
       .from('rooms')
       .insert({ name, template: key, instructions: t.instructions })
       .select()
       .single();
     if (error) return toast('방을 만들지 못했어요: ' + error.message);
-    const { error: e2 } = await sb.from('room_ais').insert(t.ais.map((a, i) => ({ ...a, room_id: room.id, sort_order: i })));
+    const { error: e2 } = !ais.length ? {} : await sb.from('room_ais').insert(ais.map((a, i) => ({ ...a, room_id: room.id, sort_order: i })));
     if (e2) toast('AI를 넣지 못했어요: ' + e2.message);
     closeModal();
     await loadRooms();
@@ -1208,7 +1232,7 @@ function openSettingsModal() {
 // ---------------------------------------------------------------------
 // AI 앱 연결 주소 (Claude 앱 등에 커넥터로 등록하는 주소)
 // ---------------------------------------------------------------------
-async function openConnectorModal() {
+async function openConnectorModal(selected = null) {
   toggleNav(false);
   const uid = S.session.user.id;
   const own = S.rooms.filter((r) => r.owner === uid).map((r) => r.id);
@@ -1227,74 +1251,79 @@ async function openConnectorModal() {
   const agentBase = `${CFG.SUPABASE_URL.replace(/\/$/, '')}/functions/v1/agent-api/`;
   const guideUrl = (t) => `${agentBase}${t.token}/guide`;
   const agentMsg = (n, t) =>
-    `내가 만든 AI 팀방에 너를 '${n}'이라는 이름으로 초대하고 싶어. 설명서는 아래 주소에 있어. 읽고 연결한 다음, 내가 "출근해"라고 하면 방을 확인해서 너에게 온 요청에 답해 줘. (자동으로 확인하려면 5분 이상 간격으로 예약해 줘.)\n${guideUrl(t)}`;
+    `내가 만든 AI 팀방에 너를 '${n}'(이)라는 이름으로 초대하고 싶어. 설명서는 아래 주소에 있어. 읽고 연결한 다음, 내가 "출근해"라고 하면 방을 확인해서 너에게 온 요청에 답해 줘. (자동으로 확인하려면 5분 이상 간격으로 예약해 줘.)\n${guideUrl(t)}`;
+  if (selected && !names.includes(selected)) selected = null;
 
-  const rows = names.length
-    ? names
-        .map((n) => {
-          const t = byName[n];
-          const link = appLinkFor(n);
-          if (agentNames.has(n)) {
-            return `<div class="ai-edit" data-n="${esc(n)}">
-          <div class="row"><b style="flex:1">${esc(n)}</b><span class="muted">외부 에이전트 · ${esc(link.label)}에 붙여넣기</span></div>
-          ${
-            t
-              ? `<p class="muted" style="word-break:break-all;margin:8px 0">설명서 주소: ${esc(guideUrl(t))}</p>
-                 <div class="row wrap"><button class="btn small" data-a="copy-msg">① ${esc(n)}에게 보낼 말 복사</button>
-                 <button class="btn ghost small" data-a="copy-guide">② 설명서 주소만 복사</button>
-                 <button class="btn ghost small" data-a="renew">새 주소로 바꾸기</button>
-                 <button class="btn danger small" data-a="del">주소 없애기</button></div>
-                 <p class="muted" style="margin:6px 0 0">${t.last_used ? '마지막 확인: ' + new Date(t.last_used).toLocaleString('ko-KR') : '아직 연결 안 됨'}</p>`
-              : `<div class="row" style="margin-top:8px"><button class="btn small" data-a="make">주소 만들기</button></div>`
-          }</div>`;
-          }
-          return `<div class="ai-edit" data-n="${esc(n)}">
-          <div class="row"><b style="flex:1">${esc(n)}</b><span class="muted">${esc(link.label)}에 등록</span></div>
-          ${
-            t
-              ? `<p class="muted" style="word-break:break-all;margin:8px 0">${esc(base + t.token)}</p>
-                 <div class="row wrap"><button class="btn small" data-a="copy">주소 복사</button>
-                 <button class="btn ghost small" data-a="renew">새 주소로 바꾸기</button>
-                 <button class="btn danger small" data-a="del">주소 없애기</button>
-                 <span class="muted">${t.last_used ? '마지막 사용: ' + new Date(t.last_used).toLocaleString('ko-KR') : '아직 연결 안 됨'}</span></div>`
-              : `<div class="row" style="margin-top:8px"><button class="btn small" data-a="make">주소 만들기</button></div>`
-          }</div>`;
-        })
-        .join('')
-    : '<p class="muted">\'AI 앱 연결\' 방식의 AI가 있는 방이 아직 없어요. 블로그 작업방을 만들면 클로드가 이 방식으로 들어가요.</p>';
+  // 이름 버튼 목록
+  const list = names.length
+    ? `<div class="row wrap">${names
+        .map((n) => `<button class="btn ${n === selected ? '' : 'ghost'} small" data-pick="${esc(n)}">${esc(n)}${byName[n] ? '' : ' ·주소 없음'}</button>`)
+        .join('')}</div>`
+    : '<p class="muted">앱이나 외부 에이전트로 연결하는 AI가 아직 없어요. 방 설정에서 AI를 넣으면 여기에 나와요.</p>';
+
+  // 고른 AI의 버튼들
+  let detail = '';
+  if (selected) {
+    const n = selected;
+    const t = byName[n];
+    const agent = agentNames.has(n);
+    const link = appLinkFor(n);
+    const seen = t?.last_used ? `마지막 확인: ${new Date(t.last_used).toLocaleString('ko-KR')}` : '아직 연결 안 됨';
+    detail = `<div class="ai-edit" style="margin-top:12px">
+      <div class="row"><b style="flex:1">${esc(n)}</b><span class="muted">${agent ? '외부 에이전트' : 'AI 앱 연결'}</span></div>
+      ${
+        !t
+          ? `<div class="row" style="margin-top:8px"><button class="btn small" data-a="make">주소 만들기</button></div>`
+          : `<div class="row wrap" style="margin-top:8px">
+              ${
+                agent
+                  ? `<button class="btn small" data-a="copy-msg">대화 복사 (${esc(n)}에게 보낼 말)</button>
+                     <button class="btn ghost small" data-a="copy-guide">링크 복사</button>`
+                  : `<button class="btn small" data-a="copy">링크 복사</button>`
+              }
+              ${link.url ? `<button class="btn ghost small" data-a="open">${esc(link.label)} 열기</button>` : ''}
+            </div>
+            <p class="muted" style="margin:8px 0 0">${seen}</p>
+            <details style="margin-top:8px"><summary class="muted">연결하는 법 · 주소 관리</summary>
+              <p class="muted">${
+                agent
+                  ? `'대화 복사'를 누르고 ${esc(link.label)} 대화창에 붙여넣어 보내요. 설명서를 읽고 연결되면 위에 '마지막 확인' 시각이 떠요.`
+                  : `컴퓨터의 claude.ai → 설정 → 커넥터 → 사용자 지정 커넥터 추가 → 이름 "AI 팀방", 링크 붙여넣기 → 로그인 없음 → 추가. 그다음 앱에서 "출근해".`
+              }</p>
+              <p class="muted">이 링크는 비밀번호와 같아요. 남에게 보내지 마세요.</p>
+              <div class="row wrap"><button class="btn ghost small" data-a="renew">새 주소로 바꾸기</button>
+              <button class="btn danger small" data-a="del">주소 없애기</button></div>
+            </details>`
+      }</div>`;
+  }
 
   const m = modal(`
     <h2>AI 앱 연결 주소</h2>
-    <p class="muted">이 주소를 AI 앱에 '사용자 지정 커넥터'로 한 번 등록하면, 그 앱에서 <b>"출근해"</b>라고 할 때마다 AI가 방을 읽고 직접 답을 올려요. AI 앱 구독으로 답해요.</p>
-    <p class="muted"><b>외부 에이전트(피클·뮤즈)</b>는 '보낼 말'을 복사해서 그 앱 대화창에 붙여넣으면 돼요. 에이전트가 설명서를 읽고 연결해요.</p>
-    ${rows}
-    <div class="note">
-      <b>Claude 앱에 등록하는 법</b> (컴퓨터의 claude.ai에서 한 번만)<br>
-      설정 → 커넥터 → <b>사용자 지정 커넥터 추가</b> → 이름 "AI 팀방", 주소 붙여넣기 → 로그인 방식은 <b>로그인 없음</b> → 추가<br>
-      등록한 뒤에는 폰 Claude 앱에서도 "출근해"가 돼요. 처음 쓸 때 도구 사용을 허락할지 물으면 '항상 허용'을 눌러 주세요.
-    </div>
-    <div class="note">이 주소는 비밀번호와 같아요. 주소를 아는 사람은 이 AI 이름으로 J님 방에 글을 쓸 수 있어요. 남에게 보내지 말고, 새어 나갔다 싶으면 '새 주소로 바꾸기'를 눌러 주세요.</div>
+    ${list}
+    ${detail}
     <div class="actions"><button class="btn ghost" data-close>닫기</button></div>`);
 
-  m.querySelectorAll('.ai-edit').forEach((row) => {
-    const n = row.dataset.n;
-    const make = async () => {
-      const token = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, '0')).join('');
-      await sb.from('connector_tokens').delete().eq('ai_name', n).eq('owner', uid);
-      const { error } = await sb.from('connector_tokens').insert({ token, ai_name: n });
-      if (error) return toast('주소를 만들지 못했어요: ' + error.message);
-      openConnectorModal();
-    };
-    row.querySelector('[data-a=make]')?.addEventListener('click', make);
-    row.querySelector('[data-a=renew]')?.addEventListener('click', () => confirm('지금 주소는 더 이상 못 써요. AI 앱에도 새 주소로 다시 등록해야 해요. 바꿀까요?') && make());
-    row.querySelector('[data-a=copy]')?.addEventListener('click', () => copyText(base + byName[n].token));
-    row.querySelector('[data-a=copy-guide]')?.addEventListener('click', () => copyText(guideUrl(byName[n])));
-    row.querySelector('[data-a=copy-msg]')?.addEventListener('click', () => copyText(agentMsg(n, byName[n])));
-    row.querySelector('[data-a=del]')?.addEventListener('click', async () => {
-      if (!confirm('이 주소를 없앨까요? AI 앱에서 더 이상 방에 들어오지 못해요.')) return;
-      await sb.from('connector_tokens').delete().eq('ai_name', n).eq('owner', uid);
-      openConnectorModal();
-    });
+  m.querySelectorAll('[data-pick]').forEach((b) => (b.onclick = () => openConnectorModal(b.dataset.pick)));
+  if (!selected) return;
+  const n = selected;
+  const make = async () => {
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, '0')).join('');
+    await sb.from('connector_tokens').delete().eq('ai_name', n).eq('owner', uid);
+    const { error } = await sb.from('connector_tokens').insert({ token, ai_name: n });
+    if (error) return toast('주소를 만들지 못했어요: ' + error.message);
+    openConnectorModal(n);
+  };
+  const on = (a, f) => m.querySelector(`[data-a=${a}]`)?.addEventListener('click', f);
+  on('make', make);
+  on('renew', () => confirm('지금 주소는 더 이상 못 써요. 앱에도 새 주소로 다시 연결해야 해요. 바꿀까요?') && make());
+  on('copy', () => copyText(base + byName[n].token));
+  on('copy-guide', () => copyText(guideUrl(byName[n])));
+  on('copy-msg', () => copyText(agentMsg(n, byName[n])));
+  on('open', () => window.open(appLinkFor(n).url, '_blank', 'noopener'));
+  on('del', async () => {
+    if (!confirm('이 주소를 없앨까요? 그 앱에서 더 이상 방에 들어오지 못해요.')) return;
+    await sb.from('connector_tokens').delete().eq('ai_name', n).eq('owner', uid);
+    openConnectorModal(n);
   });
 }
 

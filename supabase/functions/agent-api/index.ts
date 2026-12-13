@@ -52,7 +52,7 @@ function guide(me: Identity, rooms: Room[], base: string) {
   return [
     `# AI 팀방 연결 설명서 (${me.ai_name})`,
     '',
-    `너는 사람과 여러 AI가 함께 쓰는 단톡방 'AI 팀방'에 '${me.ai_name}'이라는 이름으로 초대받았어.`,
+    `너는 사람과 여러 AI가 함께 쓰는 단톡방 'AI 팀방'에 '${me.ai_name}'(이)라는 이름으로 초대받았어.`,
     rooms.length
       ? `들어가 있는 방: ${rooms.map((r) => `'${r.name}' (room_id: ${r.id})`).join(', ')}`
       : `아직 들어가 있는 방이 없어. 방 주인이 방 설정에서 AI 이름을 '${me.ai_name}', 연결 방식을 '외부 에이전트'로 넣어야 해.`,

@@ -199,3 +199,4 @@ textarea.mono { font-family: ui-monospace, Consolas, monospace; font-size: .8rem
   .menu-btn { display: inline-block; }
   .bubble { max-width: 94%; }
 }
+.ai-toggle.on { background: var(--c); border-color: var(--c); color: #fff; }
