@@ -1156,7 +1156,6 @@ async function openSettingsModal() {
   const others = S.members.filter((x) => x.user_id !== S.room.owner);
   const hasBridge = S.ais.some((a) => a.provider === 'claude_code_bridge');
   const connectorAis = S.ais.filter((a) => a.provider === 'chat_connector').map((a) => a.ai_name);
-  const inviteUrl = S.room.invite_code ? `${location.origin}${location.pathname}?join=${S.room.invite_code}` : '';
 
   const m = modal(`
     <h2>방 설정</h2>
@@ -1177,11 +1176,7 @@ async function openSettingsModal() {
       hasBridge
         ? `<div class="note">이 방에는 <b>내 컴퓨터 Claude Code(구독)</b>로 연결된 AI가 있어서 초대할 수 없어요. 구독 계정은 다른 사람이 쓰게 할 수 없어요. 지인과 쓰려면 '도우미방'을 새로 만들어 주세요.</div>`
         : `${connectorAis.length ? `<div class="note">${esc(connectorAis.join(', '))}(AI 앱 연결)는 J님이 앱에서 "출근해"라고 할 때만 답해요. 지인이 혼자 언제든 쓰게 하려면 연결 방식을 'Claude API 키'로 바꿔 주세요. 구독 계정을 지인이 직접 쓰게 하는 건 약관상 안 돼요.</div>` : ''}
-          <div class="row wrap">
-            <button class="btn small" id="make-invite">${inviteUrl ? '새 초대 링크로 바꾸기' : '초대 링크 만들기'}</button>
-            ${inviteUrl ? '<button class="btn ghost small" id="copy-invite">링크 복사</button><button class="btn danger small" id="stop-invite">초대 끄기</button>' : ''}
-          </div>
-          ${inviteUrl ? `<p class="muted" style="word-break:break-all">${esc(inviteUrl)}</p>` : ''}
+          <div id="invite-box"></div>
           <p class="muted">초대 링크는 <b>한 사람이 한 번만</b> 쓸 수 있어요. 누가 들어오면 링크가 사라지니, 다른 사람은 새 링크를 만들어 보내 주세요.</p>`
     }
     ${
@@ -1289,19 +1284,35 @@ async function openSettingsModal() {
     });
   };
 
-  m.querySelector('#make-invite')?.addEventListener('click', async () => {
-    const code = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
-    const { error } = await sb.from('rooms').update({ invite_code: code }).eq('id', S.room.id);
-    if (error) return toast('초대 링크를 만들지 못했어요: ' + error.message);
-    S.room.invite_code = code;
-    openSettingsModal();
-  });
-  m.querySelector('#copy-invite')?.addEventListener('click', () => copyText(inviteUrl));
-  m.querySelector('#stop-invite')?.addEventListener('click', async () => {
-    await sb.from('rooms').update({ invite_code: null }).eq('id', S.room.id);
-    S.room.invite_code = null;
-    openSettingsModal();
-  });
+  // 초대 링크 칸만 다시 그려요 (설정창 전체를 다시 열면 화면이 맨 위로 가고, 저장 안 한 수정도 사라져서)
+  const renderInviteBox = () => {
+    const box = m.querySelector('#invite-box');
+    if (!box) return;
+    const url = S.room.invite_code ? `${location.origin}${location.pathname}?join=${S.room.invite_code}` : '';
+    box.innerHTML = `<div class="row wrap">
+        <button class="btn small" data-inv="make">${url ? '새 초대 링크로 바꾸기' : '초대 링크 만들기'}</button>
+        ${url ? '<button class="btn ghost small" data-inv="copy">링크 복사</button><button class="btn danger small" data-inv="stop">초대 끄기</button>' : ''}
+      </div>
+      ${url ? `<p class="muted" style="word-break:break-all">${esc(url)}</p>` : ''}`;
+    box.querySelector('[data-inv=make]').onclick = async () => {
+      const code = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
+      const { error } = await sb.from('rooms').update({ invite_code: code }).eq('id', S.room.id);
+      if (error) return toast('초대 링크를 만들지 못했어요: ' + error.message);
+      S.room.invite_code = code;
+      renderInviteBox();
+      toast('초대 링크를 만들었어요. 링크 복사를 눌러 보내 주세요.');
+    };
+    const cp = box.querySelector('[data-inv=copy]');
+    if (cp) cp.onclick = () => copyText(url);
+    const st = box.querySelector('[data-inv=stop]');
+    if (st)
+      st.onclick = async () => {
+        await sb.from('rooms').update({ invite_code: null }).eq('id', S.room.id);
+        S.room.invite_code = null;
+        renderInviteBox();
+      };
+  };
+  renderInviteBox();
   m.querySelectorAll('[data-kick]').forEach((b) =>
     b.addEventListener('click', async () => {
       if (!confirm('이 사람을 방에서 내보낼까요?')) return;
