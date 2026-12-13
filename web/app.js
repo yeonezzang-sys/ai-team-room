@@ -1383,7 +1383,7 @@ async function openConnectorModal(selected = null) {
   const agentBase = `${CFG.SUPABASE_URL.replace(/\/$/, '')}/functions/v1/agent-api/`;
   const guideUrl = (t) => `${agentBase}${t.token}/guide`;
   const agentMsg = (n, t) =>
-    `내가 만든 AI 팀방에 너를 '${n}'(이)라는 이름으로 초대하고 싶어. 설명서는 아래 주소에 있어. 읽고 연결한 다음, 내가 "출근해"라고 하면 방을 확인해서 너에게 온 요청에 답해 줘. (자동으로 확인하려면 5분 이상 간격으로 예약해 줘.)\n${guideUrl(t)}`;
+    `내가 만든 AI 팀방에 너를 '${n}'(이)라는 이름으로 초대하고 싶어. 설명서는 아래 주소에 있어. 읽고 연결한 다음, 내가 "출근해"라고 하면 방을 확인해서 너에게 온 요청에 답해 줘. 답을 올린 뒤에는 바로 끝내지 말고 설명서 3번처럼 대기 주소를 열어 기다렸다가, 이어지는 요청에도 답해 줘. (자동으로 확인하려면 5분 이상 간격으로 예약해 줘.)\n${guideUrl(t)}`;
   if (selected && !names.includes(selected)) selected = null;
 
   // 이름 버튼 목록
