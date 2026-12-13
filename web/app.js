@@ -969,10 +969,13 @@ function openNewRoomModal() {
       : t.ais;
     const { data: room, error } = await sb
       .from('rooms')
-      .insert({ name, template: key, instructions: t.instructions })
+      .insert({ name, template: key })
       .select()
       .single();
     if (error) return toast('방을 만들지 못했어요: ' + error.message);
+    // 방 규칙은 방장만 읽을 수 있는 room_rules 표에 따로 저장해요
+    const { error: e1 } = await sb.from('room_rules').insert({ room_id: room.id, instructions: t.instructions });
+    if (e1) toast('방 규칙을 저장하지 못했어요: ' + e1.message);
     const { error: e2 } = !ais.length ? {} : await sb.from('room_ais').insert(ais.map((a, i) => ({ ...a, room_id: room.id, sort_order: i })));
     if (e2) toast('AI를 넣지 못했어요: ' + e2.message);
     closeModal();
@@ -1052,8 +1055,14 @@ function renderTopicModalBody() {
 // ---------------------------------------------------------------------
 // 방 설정
 // ---------------------------------------------------------------------
-function openSettingsModal() {
+async function openSettingsModal() {
   const owner = isOwner();
+  // 방 규칙은 방장만 읽을 수 있어요 (초대받은 멤버에게는 데이터로도 안 보내요)
+  let rules = '';
+  if (owner) {
+    const { data } = await sb.from('room_rules').select('instructions').eq('room_id', S.room.id).maybeSingle();
+    rules = data ? data.instructions : S.room.instructions || '';
+  }
   const me = S.members.find((x) => x.user_id === S.session.user.id);
   const others = S.members.filter((x) => x.user_id !== S.room.owner);
   const hasBridge = S.ais.some((a) => a.provider === 'claude_code_bridge');
@@ -1067,7 +1076,7 @@ function openSettingsModal() {
       owner
         ? `
     <label class="field"><span>방 이름</span><input id="s-name" value="${esc(S.room.name)}"></label>
-    <label class="field"><span>방 규칙 (모든 AI가 읽어요)</span><textarea id="s-rules" style="min-height:180px">${esc(S.room.instructions)}</textarea></label>
+    <label class="field"><span>방 규칙 (모든 AI가 읽어요)</span><textarea id="s-rules" style="min-height:180px">${esc(rules)}</textarea></label>
     <label class="field"><span>사람 말 없이 AI끼리 이어서 말할 수 있는 횟수</span><input id="s-limit" type="number" min="1" max="20" value="${S.room.ai_chain_limit}"></label>
 
     <h3>AI 멤버</h3>
@@ -1242,11 +1251,14 @@ function openSettingsModal() {
       .from('rooms')
       .update({
         name: m.querySelector('#s-name').value.trim() || S.room.name,
-        instructions: m.querySelector('#s-rules').value,
         ai_chain_limit: Math.max(1, Math.min(20, +m.querySelector('#s-limit').value || 6)),
       })
       .eq('id', S.room.id);
     if (error) return toast('저장하지 못했어요: ' + error.message);
+    const r = await sb
+      .from('room_rules')
+      .upsert({ room_id: S.room.id, instructions: m.querySelector('#s-rules').value, updated_at: new Date().toISOString() });
+    if (r.error) return toast('방 규칙을 저장하지 못했어요: ' + r.error.message);
     const del = await sb.from('room_ais').delete().eq('room_id', S.room.id);
     if (del.error) return toast('AI 설정을 저장하지 못했어요: ' + del.error.message);
     const ins = await sb.from('room_ais').insert(

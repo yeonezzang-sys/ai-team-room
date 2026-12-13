@@ -14,7 +14,7 @@ create table if not exists public.rooms (
   name            text not null,
   owner           uuid not null default auth.uid() references auth.users(id) on delete cascade,
   template        text not null default 'free',      -- 'blog' | 'free' | 'helper'
-  instructions    text not null default '',          -- 방 규칙 (모든 AI가 읽음)
+  instructions    text not null default '',          -- (예전 자리) 방 규칙은 이제 room_rules 표에 있어요
   ai_chain_limit  int  not null default 6,           -- 사람 말 없이 AI끼리 이어질 수 있는 횟수
   current_topic   text,                              -- 블로그 방: 지금 작업 중인 주제
   invite_code     text unique,                       -- 지인 초대용 (없으면 초대 불가)
@@ -310,6 +310,17 @@ create policy status_select on public.ai_status for select to authenticated
 drop policy if exists heartbeat_select on public.bridge_heartbeat;
 create policy heartbeat_select on public.bridge_heartbeat for select to authenticated
   using (true);
+
+-- 방 규칙: 방장만 읽고 쓸 수 있어요 (rooms.instructions 는 예전 자리, 이제 비워 둬요)
+create table if not exists public.room_rules (
+  room_id      uuid primary key references public.rooms(id) on delete cascade,
+  instructions text not null default '',
+  updated_at   timestamptz not null default now()
+);
+alter table public.room_rules enable row level security;
+drop policy if exists rules_owner on public.room_rules;
+create policy rules_owner on public.room_rules for all to authenticated
+  using (public.is_room_owner(room_id)) with check (public.is_room_owner(room_id));
 
 -- ---------------------------------------------------------------------
 -- 4. 실시간 전달 켜기

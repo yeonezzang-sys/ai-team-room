@@ -28,6 +28,9 @@ export async function loadContext(db, messageId) {
     db.from('topics').select('*').eq('room_id', msg.room_id).order('id'),
   ]);
   if (e2 || !room) throw new Error('방을 찾지 못했어요');
+  // 방 규칙은 방장만 읽을 수 있는 room_rules 표에 있어요 (없으면 예전 자리 rooms.instructions)
+  const { data: rules } = await db.from('room_rules').select('instructions').eq('room_id', msg.room_id).maybeSingle();
+  if (rules) room.instructions = rules.instructions;
   return {
     msg,
     room,
