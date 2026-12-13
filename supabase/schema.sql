@@ -145,8 +145,10 @@ returns boolean
 language sql
 stable
 as $$
-  select coalesce((auth.jwt() ->> 'is_anonymous')::boolean, false);
-$$;
+  -- 예전 익명 계정, 또는 초대 링크로 서버(join-room)가 만든 손님 계정(app_metadata.guest)
+  select coalesce((auth.jwt() ->> 'is_anonymous')::boolean, false)
+      or coalesce((auth.jwt() -> 'app_metadata' ->> 'guest')::boolean, false);
+$;
 
 -- 메시지를 'AI가 처리함'으로 표시. 처음 표시한 경우에만 true (두 번 답하는 것 방지)
 create or replace function public.mark_handled(msg_id bigint, ai text)

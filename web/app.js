@@ -129,17 +129,22 @@ function renderJoin(code) {
     const err = (t) => (document.getElementById('err').textContent = t);
     if (!name) return err('이름을 적어 주세요.');
     S.joining = true;
-    if (!S.session) {
-      const { data, error } = await sb.auth.signInAnonymously();
-      if (error) {
-        S.joining = false;
-        return err('들어가지 못했어요: ' + error.message);
-      }
-      S.session = data.session;
-    }
+    const btn = document.getElementById('go');
+    btn.disabled = true;
+    const fail = (t) => {
+      S.joining = false;
+      btn.disabled = false;
+      err(t);
+    };
+    // 로그인 안 된 기기면 서버가 손님 계정을 만들어 주고, 한 번만 쓰는 입장 표(token_hash)를 돌려줘요
     const { data, error } = await sb.functions.invoke('join-room', { body: { invite_code: code, display_name: name } });
+    if (error || !data?.ok) return fail(data?.error || (await readFnError(error)) || '들어가지 못했어요.');
+    if (data.token_hash) {
+      const { data: v, error: e2 } = await sb.auth.verifyOtp({ token_hash: data.token_hash, type: 'email' });
+      if (e2 || !v?.session) return fail('들어가지 못했어요: ' + (e2?.message || '입장 표 확인 실패'));
+      S.session = v.session;
+    }
     S.joining = false;
-    if (error || !data?.ok) return err(data?.error || (await readFnError(error)) || '들어가지 못했어요.');
     history.replaceState(null, '', location.pathname);
     localStorage.setItem('lastRoom', data.room_id);
     afterLogin();
@@ -195,7 +200,8 @@ function renderShell() {
       toast('브라우저 메뉴(⋮)에서 "홈 화면에 추가" 또는 "앱 설치"를 눌러 주세요.', 4000);
     }
   };
-  const anon = S.session?.user?.is_anonymous;
+  // 손님: 예전 익명 계정 또는 초대 링크로 서버가 만든 손님 계정
+  const anon = S.session?.user?.is_anonymous || S.session?.user?.app_metadata?.guest === true;
   document.getElementById('whoami').textContent = anon ? '초대받은 손님으로 들어와 있어요' : S.session?.user?.email || '';
   if (anon) {
     document.getElementById('new-room').hidden = true;
@@ -1061,7 +1067,8 @@ function openSettingsModal() {
             <button class="btn small" id="make-invite">${inviteUrl ? '새 초대 링크로 바꾸기' : '초대 링크 만들기'}</button>
             ${inviteUrl ? '<button class="btn ghost small" id="copy-invite">링크 복사</button><button class="btn danger small" id="stop-invite">초대 끄기</button>' : ''}
           </div>
-          ${inviteUrl ? `<p class="muted" style="word-break:break-all">${esc(inviteUrl)}</p>` : ''}`
+          ${inviteUrl ? `<p class="muted" style="word-break:break-all">${esc(inviteUrl)}</p>` : ''}
+          <p class="muted">초대 링크는 <b>한 사람이 한 번만</b> 쓸 수 있어요. 누가 들어오면 링크가 사라지니, 다른 사람은 새 링크를 만들어 보내 주세요.</p>`
     }
     ${
       others.length
