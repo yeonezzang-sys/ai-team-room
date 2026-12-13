@@ -57,6 +57,19 @@ window.addEventListener('beforeinstallprompt', (e) => {
 });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
+// ---------- 카카오톡 등 앱 안 브라우저 ----------
+// 카톡 안에서 열린 화면은 '홈 화면에 추가'가 안 되고, 거기서 로그인하면 크롬과 따로 놀아요.
+const UA = navigator.userAgent;
+const inKakao = /KAKAOTALK/i.test(UA);
+const inOtherApp = /NAVER\(inapp|Instagram|FBAN|FBAV|Line\//i.test(UA);
+const isIOS = /iPhone|iPad|iPod/i.test(UA);
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+// 카톡이면 기본 브라우저(안드로이드: 크롬, 아이폰: 사파리)로 이 주소를 다시 열어요
+function openInBrowser(url = location.href) {
+  if (inKakao) location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(url);
+}
+const browserName = isIOS ? '사파리' : '크롬';
+
 // ---------------------------------------------------------------------
 // 시작
 // ---------------------------------------------------------------------
@@ -75,6 +88,7 @@ async function boot() {
   });
   const joinCode = new URLSearchParams(location.search).get('join');
   if (joinCode && S.session) return rejoin(joinCode);
+  if (joinCode && inKakao) return renderOpenOutside();
   if (joinCode) return renderJoin(joinCode);
   if (!S.session) return renderLogin();
   afterLogin();
@@ -114,6 +128,21 @@ function renderLogin() {
     if (error) return err('가입하지 못했어요: ' + error.message);
     if (!data.session) err('메일함에서 확인 링크를 누른 뒤 로그인해 주세요.');
   };
+}
+
+// 카톡에서 초대 링크를 열었을 때: 크롬(아이폰은 사파리)으로 넘겨서 거기서 입장하게 해요
+function renderOpenOutside() {
+  $app.innerHTML = `
+    <div class="center-card">
+      <h1>${browserName}에서 열게요</h1>
+      <p>카카오톡 안에서 들어가면 다음에 다시 열 때 방이 사라질 수 있어요. ${browserName}에서 열면 계속 쓸 수 있고, 바탕화면에 앱처럼 추가할 수도 있어요.</p>
+      <button class="btn full" id="ext">${browserName}로 열기</button>
+      <div style="height:8px"></div>
+      <button class="btn ghost full" id="stay">그냥 카카오톡에서 들어가기</button>
+    </div>`;
+  document.getElementById('ext').onclick = () => openInBrowser();
+  document.getElementById('stay').onclick = () => renderJoin(new URLSearchParams(location.search).get('join'));
+  setTimeout(() => openInBrowser(), 300); // 자동으로 한 번 시도
 }
 
 function renderJoin(code) {
@@ -205,12 +234,26 @@ function renderShell() {
     location.reload();
   };
   document.getElementById('install').onclick = async () => {
+    if (isStandalone()) return toast('이미 홈 화면 앱으로 열려 있어요.', 3000);
     if (S.installPrompt) {
+      // 크롬·삼성 인터넷: 버튼 한 번으로 설치 창
       S.installPrompt.prompt();
+      const { outcome } = await S.installPrompt.userChoice.catch(() => ({}));
       S.installPrompt = null;
-    } else {
-      toast('브라우저 메뉴(⋮)에서 "홈 화면에 추가" 또는 "앱 설치"를 눌러 주세요.', 4000);
+      if (outcome === 'accepted') toast('홈 화면에 추가했어요. 이제 바탕화면 아이콘으로 열어 주세요.', 4000);
+      return;
     }
+    if (inKakao) {
+      const guest = S.session?.user?.app_metadata?.guest === true || S.session?.user?.is_anonymous;
+      const msg = guest
+        ? `카카오톡 안에서는 바로 추가가 안 돼요. ${browserName}로 열면 버튼 한 번으로 추가할 수 있어요.\n\n단, 지금 손님 입장은 카카오톡 안에만 저장돼 있어서 ${browserName}에서는 다시 들어와야 해요. 방장에게 새 초대 링크를 받아 ${browserName}에서 열어 주세요.\n\n${browserName}로 열까요?`
+        : `카카오톡 안에서는 바로 추가가 안 돼요. ${browserName}로 열면 버튼 한 번으로 추가할 수 있어요. (${browserName}에서 한 번 로그인해야 해요)\n\n${browserName}로 열까요?`;
+      if (confirm(msg)) openInBrowser(location.origin + location.pathname);
+      return;
+    }
+    if (isIOS) return alert('아이폰은 사파리에서만 추가할 수 있어요.\n\n사파리 아래쪽 공유 버튼(네모에 위 화살표) → "홈 화면에 추가" → "추가"를 눌러 주세요.');
+    if (inOtherApp) return alert('이 앱 안의 브라우저에서는 추가가 안 돼요. 오른쪽 위 메뉴에서 "다른 브라우저로 열기"(크롬)를 누른 뒤 다시 이 버튼을 눌러 주세요.');
+    toast('브라우저 메뉴(⋮)에서 "앱 설치" 또는 "홈 화면에 추가"를 눌러 주세요. 이미 설치돼 있으면 바탕화면 아이콘으로 열어 주세요.', 5000);
   };
   // 손님: 예전 익명 계정 또는 초대 링크로 서버가 만든 손님 계정
   const anon = S.session?.user?.is_anonymous || S.session?.user?.app_metadata?.guest === true;
