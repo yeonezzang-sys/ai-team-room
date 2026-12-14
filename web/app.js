@@ -658,7 +658,7 @@ function messageEl(m) {
   wrap.appendChild(bubble);
 
   if (kind !== 'system') {
-    const meta = h(`<div class="meta"><span>${time}</span></div>`);
+    const meta = h(`<div class="meta"><span>${time}<span class="msg-no">#${m.id}</span></span></div>`);
     const copyBtn = h('<button>복사</button>');
     copyBtn.onclick = () => copyText(m.content);
     meta.appendChild(copyBtn);

@@ -116,6 +116,7 @@ a { color: var(--accent); }
 .msg .meta { font-size: .75rem; color: var(--sub); margin: 3px 6px 0; display: flex; gap: 10px; }
 .msg .meta button { border: 0; background: none; color: var(--sub); padding: 0; font-size: .75rem; }
 .msg .meta button:hover { color: var(--accent); }
+.msg .meta .msg-no { margin-left: 6px; opacity: .55; font-size: .7rem; } /* 몇 번 글인지 (AI가 "#160"처럼 가리킬 때 찾기용) */
 .msg img.attached { max-width: min(320px, 100%); max-height: 260px; border-radius: 10px; display: block; margin-bottom: 2px; cursor: zoom-in; }
 .img-no { font-size: .72rem; color: var(--sub); margin-bottom: 6px; }
 .img-viewer-box { max-width: 96vw; max-height: 94dvh; text-align: center; }
