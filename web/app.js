@@ -461,13 +461,17 @@ function renderAiStrip() {
       if (a.provider === 'manual_gpt') label = '복사해서 묻기';
       // PC 연결(claude_code_bridge)도 지금은 앱에서 "출근해"로 답해요
       const viaApp = a.provider === 'chat_connector' || a.provider === 'claude_code_bridge' || a.provider === 'agent_link';
+      // 칩에는 요청 수와 마지막 확인 시각(피클·뮤즈) 또는 "출근해"(클로드)만 보여요. 칩을 누르면 "출근해"가 복사되고 그 앱이 열려요.
       if (viaApp) {
         const n = pendingCount(a.ai_name);
-        label = n ? `요청 ${n}건 · 앱에서 "출근해"` : '앱에서 "출근해"';
-      }
-      if (a.provider === 'agent_link' && isOwner()) {
-        const seen = S.agentSeen[a.ai_name];
-        label += seen ? ` · ${agoText(seen)}` : ' · 아직 연결 안 됨';
+        const parts = n ? [`요청 ${n}건`] : [];
+        if (a.provider === 'agent_link' && isOwner()) {
+          const seen = S.agentSeen[a.ai_name];
+          parts.push(seen ? agoText(seen) : '아직 연결 안 됨');
+        } else if (a.provider !== 'agent_link') {
+          parts.push('"출근해"'); // 클로드(AI 앱 연결)는 앱에서 "출근해"라고 해야만 답해요
+        }
+        label = parts.length ? parts.join(' · ') : '대기';
       }
       if (writing) label = '작성 중…';
       const pend = viaApp && pendingCount(a.ai_name) ? 'pending' : '';
