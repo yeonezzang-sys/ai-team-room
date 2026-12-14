@@ -331,15 +331,23 @@ async function openRoom(id) {
   renderRoom();
   subscribeRoom(id);
   loadAgentSeen();
-  if (!S.stripTimer) S.stripTimer = setInterval(renderAiStrip, 60000);
+  // 1분마다 확인 시각을 새로 읽어서 칩을 다시 그려요 (클로드 '대기'↔'"출근해"' 바뀌는 것도 여기서)
+  if (!S.stripTimer) S.stripTimer = setInterval(() => { renderAiStrip(); loadAgentSeen(); }, 60000);
 }
 
-// 외부 에이전트(피클·뮤즈)가 마지막으로 방을 확인한 시각. 주소 정보는 주인만 볼 수 있어서 방장 화면에만 보여요.
+// 외부 에이전트(피클·뮤즈)와 클로드(AI 앱 연결)가 마지막으로 방을 확인한 시각. 방 멤버 모두 볼 수 있어요.
 async function loadAgentSeen() {
-  if (!S.ais.some((a) => a.provider === 'agent_link')) return;
-  const { data } = await sb.from('connector_tokens').select('ai_name, last_used');
-  S.agentSeen = Object.fromEntries((data || []).map((t) => [t.ai_name, t.last_used]));
+  if (!S.ais.some((a) => a.provider === 'agent_link' || a.provider === 'chat_connector')) return;
+  const data = await fetchAgentSeen();
+  S.agentSeen = Object.fromEntries(data.map((t) => [t.ai_name, t.last_used]));
   renderAiStrip();
+}
+
+// 이 방 외부 AI들의 마지막 확인 시각 (방 멤버라면 손님도 볼 수 있어요. 출입 주소는 안 보여요)
+async function fetchAgentSeen() {
+  if (!S.room) return [];
+  const { data } = await sb.rpc('room_agent_seen', { rid: S.room.id });
+  return data || [];
 }
 
 function agoText(ts) {
@@ -358,7 +366,7 @@ function subscribeRoom(id) {
       if (S.room?.id !== id || S.messages.some((m) => m.id === p.new.id)) return;
       S.messages.push(p.new);
       appendMessage(p.new);
-      if (p.new.sender_type === 'ai' && aiByName(p.new.sender_name)?.provider === 'agent_link') loadAgentSeen();
+      if (p.new.sender_type === 'ai' && ['agent_link', 'chat_connector'].includes(aiByName(p.new.sender_name)?.provider)) loadAgentSeen();
     })
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `room_id=eq.${id}` }, (p) => {
       const m = S.messages.find((x) => x.id === p.new.id);
@@ -461,15 +469,18 @@ function renderAiStrip() {
       if (a.provider === 'manual_gpt') label = '복사해서 묻기';
       // PC 연결(claude_code_bridge)도 지금은 앱에서 "출근해"로 답해요
       const viaApp = a.provider === 'chat_connector' || a.provider === 'claude_code_bridge' || a.provider === 'agent_link';
-      // 칩에는 요청 수와 마지막 확인 시각(피클·뮤즈) 또는 "출근해"(클로드)만 보여요. 칩을 누르면 "출근해"가 복사되고 그 앱이 열려요.
+      // 칩에는 요청 수와 마지막 확인 시각(피클·뮤즈) 또는 대기/"출근해"(클로드)만 보여요. 칩을 누르면 "출근해"가 복사되고 그 앱이 열려요.
       if (viaApp) {
         const n = pendingCount(a.ai_name);
         const parts = n ? [`요청 ${n}건`] : [];
-        if (a.provider === 'agent_link' && isOwner()) {
+        if (a.provider === 'agent_link') {
           const seen = S.agentSeen[a.ai_name];
           parts.push(seen ? agoText(seen) : '아직 연결 안 됨');
-        } else if (a.provider !== 'agent_link') {
-          parts.push('"출근해"'); // 클로드(AI 앱 연결)는 앱에서 "출근해"라고 해야만 답해요
+        } else {
+          // 클로드(AI 앱 연결): 출근해서 대기 중이면(3분 안에 방을 확인) '대기', 퇴근했거나 30분 조용해서 끝났으면 '"출근해"'
+          const seen = S.agentSeen[a.ai_name];
+          const onDuty = seen && Date.now() - new Date(seen).getTime() < ON_DUTY_MS;
+          parts.push(onDuty ? '대기' : '"출근해"');
         }
         label = parts.length ? parts.join(' · ') : '대기';
       }
@@ -932,8 +943,7 @@ function dispatchToAis(msg) {
 
 // 이미 출근해서 방을 지켜보는 AI에게는 "출근해" 안내를 띄우지 않아요
 async function remindToWake(names) {
-  const { data } = await sb.from('connector_tokens').select('ai_name, last_used').in('ai_name', names);
-  for (const t of data || []) S.agentSeen[t.ai_name] = t.last_used;
+  for (const t of await fetchAgentSeen()) S.agentSeen[t.ai_name] = t.last_used;
   const asleep = names.filter((n) => {
     const seen = S.agentSeen[n];
     return !seen || Date.now() - new Date(seen).getTime() > ON_DUTY_MS;
