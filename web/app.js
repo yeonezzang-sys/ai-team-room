@@ -49,6 +49,7 @@ function toast(text, ms = 2600) {
   el.hidden = false;
   clearTimeout(toast._t);
   toast._t = setTimeout(() => (el.hidden = true), ms);
+  el.onclick = () => (el.hidden = true); // 눌러서 바로 닫기
 }
 
 window.addEventListener('beforeinstallprompt', (e) => {
@@ -904,7 +905,10 @@ async function send() {
 }
 
 // 부른 AI 깨우기: API AI 는 바로 부르고, Claude Code 연결 AI 는 연결 프로그램이 읽어 가요
+// 외부 AI가 이 시간 안에 방을 확인했으면 '출근 중'으로 봐요 (대기 중에는 30초마다 확인해요)
+const ON_DUTY_MS = 3 * 60000;
 function dispatchToAis(msg) {
+  const sleepers = [];
   for (const name of msg.mentions || []) {
     const ai = aiByName(name);
     if (!ai) continue;
@@ -916,10 +920,23 @@ function dispatchToAis(msg) {
     } else if (ai.provider === 'manual_gpt') {
       openGptModal(msg, name);
     } else if (ai.provider === 'chat_connector' || ai.provider === 'claude_code_bridge' || ai.provider === 'agent_link') {
-      const link = appLinkFor(name);
-      toast(`${name}에게 요청했어요. ${link.label}에서 "출근해"라고 말해 주세요. (위쪽 ${name} 칩을 누르면 바로 열려요)`, 5000);
+      sleepers.push(name);
     }
   }
+  if (sleepers.length) remindToWake(sleepers);
+}
+
+// 이미 출근해서 방을 지켜보는 AI에게는 "출근해" 안내를 띄우지 않아요
+async function remindToWake(names) {
+  const { data } = await sb.from('connector_tokens').select('ai_name, last_used').in('ai_name', names);
+  for (const t of data || []) S.agentSeen[t.ai_name] = t.last_used;
+  const asleep = names.filter((n) => {
+    const seen = S.agentSeen[n];
+    return !seen || Date.now() - new Date(seen).getTime() > ON_DUTY_MS;
+  });
+  if (!asleep.length) return;
+  const apps = [...new Set(asleep.map((n) => appLinkFor(n).label))].join('·');
+  toast(`${asleep.join('·')}에게 요청했어요. ${apps}에서 "출근해"라고 말해 주세요. (위쪽 칩을 누르면 바로 열려요)`, 4000);
 }
 
 // ---------------------------------------------------------------------
