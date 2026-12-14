@@ -109,3 +109,26 @@ export async function replyAs(db, me, room, { reply_to, content, makeImage = nul
   await afterReply(db, { room: freshRoom, ais, reply, callApiAi, triggerId: trigger.id || 0 });
   return { status: 'posted', room, reply };
 }
+
+// 요청에 대한 답이 아닌 '새 글' (예: 아침 9시 신문 정리처럼 예약해 둔 글)
+//  - 아무도 부르지 않아요 (@이름 을 써도 다른 AI가 이어서 답하지 않음 → 비용·도배 방지)
+//  - 어젯밤 "퇴근" 뒤에도 올릴 수 있어요
+//  - 혼자 연달아 올리지 않게: 이 방의 마지막 글이 5분 안에 내가 쓴 글이면 막아요
+export const NEW_POST_GAP_MS = 5 * 60000;
+export async function postNewAs(db, me, room, { content, makeImage = null }) {
+  const text = String(content || '').trim();
+  if (!text) throw new Error('content(글 내용)가 비어 있어요');
+  const { data: last } = await db.from('messages').select('id, sender_name, created_at').eq('room_id', room.id).order('id', { ascending: false }).limit(1);
+  const l = (last || [])[0];
+  if (l && l.sender_name === me.ai_name && Date.now() - new Date(l.created_at).getTime() < NEW_POST_GAP_MS) {
+    return { status: 'too_soon', lastId: l.id };
+  }
+  const ais = (await db.from('room_ais').select('*').eq('room_id', room.id)).data || [];
+  const reply = await postReply(db, { room, ais, trigger: { id: 0, chain_depth: 0 }, self: me.ai_name, text, makeImage });
+  if ((reply.mentions || []).length) {
+    await db.from('messages').update({ mentions: [] }).eq('id', reply.id);
+    reply.mentions = [];
+  }
+  await setStatus(db, room.id, me.ai_name, 'idle');
+  return { status: 'posted', room, reply };
+}
