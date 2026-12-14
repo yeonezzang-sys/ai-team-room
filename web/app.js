@@ -677,6 +677,12 @@ function messageEl(m) {
     const copyBtn = h('<button>복사</button>');
     copyBtn.onclick = () => copyText(m.content);
     meta.appendChild(copyBtn);
+    // 주제 보관함이 있는 방: AI가 번호 목록으로 주제를 추천했으면 골라서 🗂️ 에 담을 수 있어요 (누르면 고르는 창만 떠요)
+    if (kind === 'ai' && tpl().usesTopics && /주제/.test(m.content || '') && extractTopics(m.content).length) {
+      const keep = h('<button>🗂️ 담기</button>');
+      keep.onclick = () => openTopicPickModal(m);
+      meta.appendChild(keep);
+    }
     // 다른 AI가 ChatGPT(수동)를 불렀으면 '묻기' 버튼을 보여 줘요
     for (const n of m.mentions || []) {
       if (aiByName(n)?.provider === 'manual_gpt' && m.sender_type === 'ai') {
@@ -1127,6 +1133,55 @@ function openTopicModal() {
     renderTopicModalBody();
   };
   renderTopicModalBody();
+}
+
+// AI 답에서 주제 후보 뽑기: "1. **주제** — 이유", "- 주제: 이유" 같은 목록 줄
+function extractTopics(text) {
+  const out = [];
+  for (const line of String(text || '').split('\n')) {
+    const m = line.match(/^\s*(?:\d+[.)]|[-*•])\s+(.+)$/);
+    if (!m) continue;
+    let t = m[1].trim();
+    const bold = t.match(/\*\*(.+?)\*\*/);
+    if (bold) t = bold[1];
+    else t = t.split(/\s+[—–-]\s+|:\s|\s\(/)[0];
+    t = t.replace(/[*_`#]/g, '').replace(/^["'“‘]|["'”’]$/g, '').trim();
+    if (t.length >= 2 && t.length <= 80 && !out.includes(t)) out.push(t);
+  }
+  return out.slice(0, 30);
+}
+
+// 추천된 주제 중 체크한 것만 🗂️ 에 '대기'로 담아요. 글자는 담기 전에 고칠 수 있어요.
+function openTopicPickModal(m) {
+  const have = new Set(S.topics.map((t) => t.title.trim()));
+  const items = extractTopics(m.content);
+  const box = modal(
+    `<h2>🗂️ 주제 담기</h2>
+    <p class="muted">담을 주제만 체크하세요. 글자를 눌러 고칠 수도 있어요. '대기' 상태로 들어가요.</p>
+    <div class="topic-pick">${items
+      .map((t, i) => {
+        const dup = have.has(t);
+        return `<label class="row" style="gap:8px;margin:6px 0">
+          <input type="checkbox" data-i="${i}" ${dup ? 'disabled' : ''}>
+          <input type="text" class="pick-text" data-i="${i}" value="${esc(t)}" style="flex:1" ${dup ? 'disabled' : ''}>
+          ${dup ? '<span class="muted">이미 있음</span>' : ''}
+        </label>`;
+      })
+      .join('')}</div>
+    <div class="actions"><button class="btn ghost" data-close>닫기</button><button class="btn" id="pick-save">담기</button></div>`,
+  );
+  box.querySelector('#pick-save').onclick = async () => {
+    const titles = [...box.querySelectorAll('input[type=checkbox]:checked')]
+      .map((c) => box.querySelector(`.pick-text[data-i="${c.dataset.i}"]`).value.trim())
+      .filter((t) => t && !have.has(t));
+    if (!titles.length) return toast('담을 주제를 체크해 주세요.');
+    const { error } = await sb.from('topics').insert(titles.map((title) => ({ room_id: S.room.id, title })));
+    if (error) return toast('담지 못했어요: ' + error.message);
+    const { data } = await sb.from('topics').select('*').eq('room_id', S.room.id).order('id');
+    S.topics = data || [];
+    closeModal();
+    toast(`🗂️ 에 ${titles.length}개 담았어요.`);
+  };
 }
 
 function renderTopicModalBody() {
