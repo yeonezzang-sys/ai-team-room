@@ -110,6 +110,9 @@ a { color: var(--accent); }
 .msg.me { align-items: flex-end; }
 .msg.me .bubble { background: var(--me); white-space: pre-wrap; }
 .msg.human .bubble { white-space: pre-wrap; }
+/* 다른 사람(지인) 글: 연보라 말풍선 + 👤 테두리 이름표 (AI는 흰 말풍선, 내 글은 노랑) */
+.msg.human:not(.me) .bubble { background: #ece8f8; border: 1px solid #d3cbef; }
+.msg .who .ptag { background: #fff; border: 1.5px solid #6650a8; color: #6650a8; padding: 0 8px; border-radius: 999px; font-weight: 600; }
 .msg.ai .bubble { border-left: 4px solid var(--ai-color, #8aa); }
 .msg.system { align-items: center; }
 .msg.system .bubble { background: #dde9f5; color: #3d4c5c; font-size: .85rem; box-shadow: none; text-align: center; }

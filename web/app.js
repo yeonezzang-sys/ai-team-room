@@ -701,7 +701,7 @@ function messageEl(m) {
   if (kind !== 'system' && !mine) {
     const color = ai?.color || '#7c8a9a';
     wrap.appendChild(
-      h(`<div class="who">${kind === 'ai' ? `<span class="tag" style="background:${esc(color)}">${esc(m.sender_name)}</span>` : esc(m.sender_name)}</div>`),
+      h(`<div class="who">${kind === 'ai' ? `<span class="tag" style="background:${esc(color)}">${esc(m.sender_name)}</span>` : `<span class="ptag">👤 ${esc(m.sender_name)}</span>`}</div>`),
     );
   }
   const bubble = h('<div class="bubble"></div>');
