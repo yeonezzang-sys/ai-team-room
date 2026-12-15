@@ -637,6 +637,61 @@ function scrollDown(instant) {
   if (instant) setTimeout(() => (el.style.scrollBehavior = ''), 50);
 }
 
+// AI가 수식을 LaTeX 코드($9 \\times 10$, $3^2$ 등)로 쓰면 보통 기호(9 × 10, 3²)로 바꿔서 보여 줘요.
+// $…$ / $…$ / \\(…\\) / \\[…\\] 안쪽만 바꾸고, 코드 블록(```)은 건드리지 않아요.
+const MATH_CMD = {
+  times: '×', div: '÷', cdot: '·', pm: '±', mp: '∓', le: '≤', leq: '≤', ge: '≥', geq: '≥', ne: '≠', neq: '≠',
+  approx: '≈', angle: '∠', triangle: '△', square: '□', perp: '⊥', parallel: '//', sim: '∽', cong: '≡', equiv: '≡',
+  circ: '°', degree: '°', pi: 'π', theta: 'θ', alpha: 'α', beta: 'β', gamma: 'γ', infty: '∞', therefore: '∴',
+  because: '∵', rightarrow: '→', Rightarrow: '⇒', to: '→', leftrightarrow: '↔', Leftrightarrow: '⇔', cdots: '⋯',
+  ldots: '…', dots: '…', in: '∈', notin: '∉', subset: '⊂', cup: '∪', cap: '∩', emptyset: '∅', lt: '<', gt: '>',
+};
+const SUP = { 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹', '+': '⁺', '-': '⁻', n: 'ⁿ', '(': '⁽', ')': '⁾' };
+const SUB = { 0: '₀', 1: '₁', 2: '₂', 3: '₃', 4: '₄', 5: '₅', 6: '₆', 7: '₇', 8: '₈', 9: '₉', '+': '₊', '-': '₋', n: 'ₙ' };
+function mathToPlain(t) {
+  let x = t;
+  const group = '\\{((?:[^{}]|\\{[^{}]*\\})*)\\}';
+  const wrap = (v) => (/^[\w.]+$/.test(v.trim()) ? v.trim() : `(${v.trim()})`);
+  for (let i = 0; i < 3; i++) {
+    x = x
+      .replace(new RegExp('\\\\[dt]?frac' + group + group, 'g'), (_, a, b) => `${wrap(a)}/${wrap(b)}`)
+      .replace(new RegExp('\\\\sqrt' + group, 'g'), (_, a) => '√' + wrap(a))
+      .replace(new RegExp('\\\\(?:overline|bar)' + group, 'g'), (_, a) => [...a.trim()].map((c) => c + '\u0305').join(''))
+      .replace(new RegExp('\\\\(?:text|mathrm|mathbf|textbf|operatorname)' + group, 'g'), (_, a) => a);
+  }
+  x = x
+    .replace(/\^\{?\\circ\}?/g, '°')
+    .replace(/\\left|\\right/g, '')
+    .replace(/\\[{}]/g, (m) => m[1])
+    .replace(/\\[,;:! ]|\\q?quad/g, ' ')
+    .replace(/\\([A-Za-z]+)/g, (m, name) => MATH_CMD[name] ?? m)
+    .replace(/\^\{([^{}]*)\}|\^(\S)/g, (m, a, b) => {
+      const v = a ?? b;
+      return [...v].every((c) => SUP[c]) ? [...v].map((c) => SUP[c]).join('') : '^(' + v + ')';
+    })
+    .replace(/_\{([^{}]*)\}|_([0-9n])/g, (m, a, b) => {
+      const v = a ?? b;
+      return [...v].every((c) => SUB[c]) ? [...v].map((c) => SUB[c]).join('') : '_' + v;
+    })
+    .replace(/[{}]/g, '')
+    .replace(/([∠△]) +/g, '$1');
+  return x;
+}
+function plainMath(text) {
+  return String(text)
+    .split(/(```[\s\S]*?```)/)
+    .map((part, i) =>
+      i % 2
+        ? part
+        : part
+            .replace(/\$\$([\s\S]+?)\$\$/g, (_, a) => mathToPlain(a))
+            .replace(/\\\[([\s\S]+?)\\\]/g, (_, a) => mathToPlain(a))
+            .replace(/\\\(([\s\S]+?)\\\)/g, (_, a) => mathToPlain(a))
+            .replace(/\$([^$\n]+?)\$/g, (m, a) => (/[\\^_{}=+×]|^[A-Za-z0-9 ]+$/.test(a) ? mathToPlain(a) : m)),
+    )
+    .join('');
+}
+
 function messageEl(m) {
   const mine = m.sender_type === 'human' && m.user_id === S.session.user.id;
   const ai = m.sender_type === 'ai' ? aiByName(m.sender_name) : null;
@@ -660,7 +715,7 @@ function messageEl(m) {
   }
   if (kind === 'ai') {
     const body = h('<div></div>');
-    body.innerHTML = window.DOMPurify.sanitize(window.marked.parse(m.content || ''));
+    body.innerHTML = window.DOMPurify.sanitize(window.marked.parse(plainMath(m.content || '')));
     enhanceCode(body);
     body.querySelectorAll('a').forEach((a) => {
       a.target = '_blank';
@@ -675,7 +730,7 @@ function messageEl(m) {
   if (kind !== 'system') {
     const meta = h(`<div class="meta"><span>${time}<span class="msg-no">#${m.id}</span></span></div>`);
     const copyBtn = h('<button>복사</button>');
-    copyBtn.onclick = () => copyText(m.content);
+    copyBtn.onclick = () => copyText(kind === 'ai' ? plainMath(m.content) : m.content);
     meta.appendChild(copyBtn);
     // 주제 보관함이 있는 방: AI가 번호 목록으로 주제를 추천했으면 골라서 🗂️ 에 담을 수 있어요 (누르면 고르는 창만 떠요)
     if (kind === 'ai' && tpl().usesTopics && /주제/.test(m.content || '') && extractTopics(m.content).length) {
