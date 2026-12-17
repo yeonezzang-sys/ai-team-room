@@ -204,10 +204,10 @@ export async function pendingFor(db, roomId, aiName, limitDepth) {
     .eq('room_id', roomId)
     .contains('mentions', [aiName])
     .gte('created_at', since)
-    .order('id', { ascending: true })
+    .order('id', { ascending: false }) // 가장 최근 30개를 봐요 (오래된 30개만 보면 대화가 많은 방에서 새 요청이 빠져요)
     .limit(30);
   const stopId = await latestStopId(db, roomId);
-  return (data || []).filter(
+  return (data || []).reverse().filter(
     (m) =>
       m.id >= stopId &&
       m.sender_name !== aiName &&

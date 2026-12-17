@@ -709,6 +709,12 @@ function messageEl(m) {
   if (m.image_path) {
     const img = h(`<img class="attached" alt="사진 #${m.id}" loading="lazy">`);
     signedUrl(m.image_path).then((u) => u && (img.src = u));
+    // 링크가 만료돼서 안 열리면 새 링크로 한 번 더 시도해요
+    img.onerror = () => {
+      if (img.dataset.retried) return;
+      img.dataset.retried = '1';
+      signedUrl(m.image_path, true).then((u) => u && (img.src = u));
+    };
     img.onclick = () => img.src && openImageViewer(img.src, m);
     bubble.appendChild(img);
     bubble.appendChild(h(`<div class="img-no">사진 #${m.id}</div>`));
@@ -901,11 +907,15 @@ function openImageViewer(url, m) {
   };
 }
 
-async function signedUrl(path) {
-  if (S.imageUrls.has(path)) return S.imageUrls.get(path);
+// 사진 보기 링크는 1시간만 열려요. 그래서 50분까지만 다시 쓰고, 그 뒤에는 새로 받아요.
+// (예전에는 창을 열어 둔 동안 계속 같은 링크를 써서, 컴퓨터에서 오래 열어 두면 사진이 안 보였어요)
+const IMAGE_URL_TTL_MS = 50 * 60000;
+async function signedUrl(path, fresh = false) {
+  const hit = S.imageUrls.get(path);
+  if (!fresh && hit && Date.now() - hit.at < IMAGE_URL_TTL_MS) return hit.url;
   const { data } = await sb.storage.from('room-images').createSignedUrl(path, 3600);
   const u = data?.signedUrl || null;
-  if (u) S.imageUrls.set(path, u);
+  if (u) S.imageUrls.set(path, { url: u, at: Date.now() });
   return u;
 }
 
