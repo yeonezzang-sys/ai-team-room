@@ -316,7 +316,7 @@ async function openRoom(id) {
     sb.from('rooms').select('*').eq('id', id).single(),
     sb.from('room_ais').select('*').eq('room_id', id).order('sort_order'),
     sb.from('room_members').select('*').eq('room_id', id),
-    sb.from('messages').select('*').eq('room_id', id).order('id', { ascending: false }).limit(150),
+    sb.from('messages').select('*').eq('room_id', id).order('id', { ascending: false }).limit(300), // 방마다 최근 300개 (더 오래되고 60일 지난 글은 매일 새벽 정리돼요)
     sb.from('topics').select('*').eq('room_id', id).order('id'),
     sb.from('ai_status').select('*').eq('room_id', id),
   ]);
