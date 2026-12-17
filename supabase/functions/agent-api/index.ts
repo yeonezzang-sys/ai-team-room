@@ -7,6 +7,7 @@
 //   POST .../reply   {room_id, reply_to, content} → 이 AI 이름으로 방에 답 올리기
 //   GET  .../reply?room_id=&reply_to=&text=   POST 를 못 쓰는 에이전트용 (6000자까지)
 //   POST .../post  {room_id, content}   요청에 대한 답이 아닌 새 글 (예약해 둔 아침 소식 등)
+//   GET  .../photo/번호   방에 올라온 사진 파일 (이 AI가 들어간 방의 사진만)
 //   GET  .../wait?after=번호  대화가 이어지는 동안 대기: 새 요청이 오면 바로 inbox 내용을, '퇴근'이면 인사 안내를 돌려줘요
 //
 // 비밀 문자열은 웹 화면의 '🔑 AI 앱 연결 주소'에서 만들어요 (connector_tokens, 한 주소 = 한 AI 이름).
@@ -73,6 +74,7 @@ function guide(me: Identity, rooms: Room[], base: string) {
     `GET ${base}/inbox`,
     '- 답할 요청이 없으면 "새 요청 없음" 한 줄만 와.',
     '- 요청이 있으면 방 규칙, 너의 역할, 최근 대화, 답할 메시지 번호(reply_to)가 와. 그걸 읽고 답을 만들어.',
+    `- 최근 사진은 "사진 #번호: GET ${base}/photo/번호" 로 와. 그 주소를 열면 사진 파일(이미지)이 와. 사진이 있는 요청은 꼭 열어서 보고 답해.`,
     '',
     '## 2. 답 올리기 (한 요청에 한 번만)',
     `POST ${base}/reply`,
@@ -127,19 +129,15 @@ async function formatRequests(items: Awaited<ReturnType<typeof collectRequests>>
 
   const out: string[] = [];
   for (const { room, latest, pending, ctx, system, user } of items) {
-    // 최근 사진 3장은 1시간짜리 보기 링크로
-    const pics = (ctx.history as { id: number; image_path?: string }[]).filter((m) => m.image_path).slice(-3);
-    const links: string[] = [];
-    for (const m of pics) {
-      const { data } = await db.storage.from('room-images').createSignedUrl(m.image_path!, 3600);
-      if (data?.signedUrl) links.push(`- 사진 #${m.id}: ${data.signedUrl}`);
-    }
+    // 최근 사진 6장은 이 AI 주소로 여는 사진 주소로 (저장소 서명 링크는 긴 비밀값이 붙어 일부 에이전트가 가려 버려서)
+    const pics = (ctx.history as { id: number; image_path?: string }[]).filter((m) => m.image_path).slice(-6);
+    const links = pics.map((m) => `- 사진 #${m.id}: GET ${base}/photo/${m.id}`);
     out.push(
       [
         `=== 방: ${room.name} ===`,
         `room_id: ${room.id}`,
         `답할 메시지(reply_to): ${latest.id}${pending.length > 1 ? ` (당신을 부른 요청 ${pending.length}개: ${pending.map((p: { id: number }) => '#' + p.id).join(', ')}. 한 번에 묶어 답해도 돼요.)` : ''}`,
-        links.length ? `최근 사진 (1시간 동안 열 수 있어요):\n${links.join('\n')}` : '',
+        links.length ? `최근 사진 (주소를 열면 이미지가 와요. 꼭 열어서 보고 답하세요):\n${links.join('\n')}` : '',
         '',
         '--- 지켜야 할 방 규칙과 역할 ---',
         system,
@@ -264,6 +262,24 @@ async function reply(me: Identity, rooms: Room[], req: Request, url: URL) {
   );
 }
 
+// ---------- 사진 ----------
+// 이 AI가 들어간 방의 사진만 내려줘요
+async function photo(rooms: Room[], idText: string) {
+  const id = Number(idText);
+  if (!id) return text('사진 번호가 없어요. 예: .../photo/123', 400);
+  const { data: m } = await db.from('messages').select('room_id, image_path').eq('id', id).maybeSingle();
+  if (!m || !m.image_path || !rooms.some((r) => r.id === m.room_id)) return text('그 번호의 사진이 없거나 볼 수 없는 방이에요.', 404);
+  const { data, error } = await db.storage.from('room-images').download(m.image_path);
+  if (error || !data) return text('사진을 불러오지 못했어요.', 404);
+  return new Response(data, {
+    headers: {
+      'Content-Type': data.type && data.type.startsWith('image/') ? data.type : 'image/jpeg',
+      'Cache-Control': 'private, max-age=600',
+      'Access-Control-Allow-Origin': '*',
+    },
+  });
+}
+
 // ---------- 주소 나누기 ----------
 
 Deno.serve(async (req) => {
@@ -289,7 +305,8 @@ Deno.serve(async (req) => {
     if (action === 'reply' && (req.method === 'POST' || req.method === 'GET')) return await reply(me, rooms, req, url);
     if (action === 'post' && (req.method === 'POST' || req.method === 'GET')) return await postNew(me, rooms, req, url);
     if (action === 'wait' && req.method === 'GET') return text(await waitFor(me, rooms, base, url));
-    return text('없는 주소예요. 쓸 수 있는 것: GET guide, GET inbox, POST reply, POST post, GET wait', 404);
+    if (action === 'photo' && req.method === 'GET') return await photo(rooms, parts[idx + 3] || '');
+    return text('없는 주소예요. 쓸 수 있는 것: GET guide, GET inbox, POST reply, POST post, GET wait, GET photo/번호', 404);
   } catch (e) {
     return text(`오류: ${String((e as Error)?.message || e).slice(0, 300)}`, 500);
   }
